@@ -6,11 +6,19 @@ Guidance for Claude Code when working in this repository.
 
 SupportOps: a multi-tenant AI customer-support platform (portfolio demo). Businesses upload documents and connect orders/tickets data; their customers chat with an AI that answers with citations, looks up real account data, and takes simple actions (create ticket, request refund, escalate). Demo tenant: "Veloura Outfitters" (clothing/sneaker store, ~30 sample orders). A tiny second tenant (a project-management app) exists only to prove cross-tenant isolation.
 
-The full product brief is `docs/00-product-brief.md`. Read it before making design decisions. Do not contradict it without asking. Other planning docs live in `docs/` (ADRs in `docs/adr/`, plan and roadmap in `docs/01-*` onward) once created.
+The full product brief is `docs/00-product-brief.md`. Read it before making design decisions. Do not contradict it without asking. Other planning docs live in `docs/` (ADRs in `docs/adr/`, numbered plans in `docs/plans/`, starting with `docs/plans/01-tech-stack-and-architecture-decisions.md`).
 
 ## Current state
 
-Planning stage. No stack chosen yet, so no build/test commands. Update the Commands section as soon as tooling exists.
+Stack chosen; not yet scaffolded, so there are no build/test commands yet. Update the Commands section as soon as tooling exists. The stack is recorded in `docs/adr/` (index: `docs/adr/README.md`). Summary:
+
+- **Backend:** Python 3.13 + uv, FastAPI, SQLAlchemy 2 async + Alembic, psycopg 3.
+- **Frontend:** Vite + React + TypeScript SPA.
+- **Data:** Neon Postgres + pgvector for everything, including LangGraph checkpoints, the job queue and rate limits. Tenant isolation via `tenant_id` + RLS.
+- **AI:** LangGraph `StateGraph` with `AsyncPostgresSaver`. LangChain chat-model interface with Groq primary and Gemini Flash-Lite fallback. fastembed with bge-small-en-v1.5 for embeddings and MiniLM-L6 for reranking.
+- **Safety, monitoring, quality:** Presidio, Prompt Guard 2 (Groq-hosted by default), Langfuse Cloud, own eval harness + Ragas.
+- **Isolation rule:** LangGraph checkpoint tables are outside RLS, so every path that reads or resumes graph state must go through the ownership guard (ADR-0011).
+- **Deploy:** Render free, with Oracle Always Free as the fallback if memory tests fail.
 
 ## Environment (hard constraints)
 
@@ -20,14 +28,15 @@ Planning stage. No stack chosen yet, so no build/test commands. Update the Comma
 - Everything must be FREE to build and run (free tiers, open source, local CPU models).
 - No GPU: embeddings and rerankers must be small CPU models. LLMs come from free API tiers behind a provider abstraction (swappable, never hardcoded to one vendor).
 - Keep RAM low: no more than ~2 heavy local services at once. Prefer hosted free-tier Postgres over Docker Desktop unless an ADR says otherwise.
-- Installed Python is 3.14.10. Before adding any dependency, check it has Windows wheels and supports the Python version in use. If not, say so and propose 3.12 or 3.13 (installed alongside 3.14 via `py -3.12`).
+- The project uses **Python 3.13** (ADR-0001) as the conservative choice. 3.14 is viable (Presidio, onnxruntime, spaCy and fastembed now support it) but has less mileage across the whole dependency set. The system's Python 3.14.10 is not used for this project. Before adding any dependency, check it has cp313 wheels for `win_amd64`, `linux/amd64` and `linux/arm64` (Oracle fallback host). If not, say so.
+- psycopg async needs a Selector event loop on Windows, not the default Proactor loop.
 
 ## Python
 
-- The virtual environment is `venv/` at the repo root (gitignored). Never install packages globally.
-- Never activate it (shell state does not persist between your commands). Always call it directly in Git Bash style:
-  `venv/Scripts/python -m pip install ...`, `venv/Scripts/python -m pytest`, `venv/Scripts/python -m <tool>`.
-- Keep dependencies pinned in the project's dependency file so setup is reproducible.
+- Dependencies are managed with **uv**: `pyproject.toml` declares them, and `uv.lock` pins them (commit both). Add packages with `uv add <pkg>`, never `pip install`.
+- The virtual environment is `venv/` at the repo root (gitignored), created by uv with `UV_PROJECT_ENVIRONMENT=venv`. Never install packages globally.
+- The existing `venv/` was created with 3.14 and must be recreated with 3.13 at scaffold time.
+- Never activate it (shell state does not persist between your commands). Call it directly in Git Bash style: `venv/Scripts/python -m pytest`, `venv/Scripts/python -m <tool>`.
 
 ## Architectural requirements (from the brief)
 
@@ -60,27 +69,3 @@ Real payments/refunds, voice, enterprise features (SSO, billing, compliance), fi
 ## Commands
 
 (To be filled in after scaffolding: install, run, test, lint, eval.)
-
-# SupportOps: project rules
-
-Read docs/00-product-brief.md for the product. Never contradict it without asking.
-
-## Environment (hard constraints)
-- Dev machine: Windows 11, 12th-gen i5-1235U, 16 GB RAM, NO dedicated GPU, ~290 GB free disk.
-- I use PowerShell myself; YOU run commands in Git Bash (bash). Write all commands,
-  scripts and docs in bash-compatible form. No PowerShell-only syntax in scripts.
-- Everything must be FREE to build and run (free tiers, open source, local CPU models).
-- No GPU: embeddings/rerankers must be small CPU models; LLMs via free API tiers
-  behind a provider abstraction (swappable, never hardcoded to one vendor).
-- Keep RAM use low: no more than ~2 heavy local services at once.
-
-## Working rules
-- Tests first for tenant isolation, approvals, and guardrails.
-- Security rules (approvals, tenant scoping) are enforced in CODE, never only in prompts.
-- Never commit secrets. Use .env (gitignored) and keep .env.example up to date.
-- Record every significant decision as an ADR in docs/adr/ (context, options, decision, tradeoffs).
-- After each feature, add a short "how it works / interview talking points" note in docs/learning/.
-- I am a student who must explain every line in interviews: prefer clear, idiomatic code over clever abstractions, and explain non-obvious choices briefly.
-
-## Commands
-(Filled in after scaffolding: run, test, lint, eval.)
