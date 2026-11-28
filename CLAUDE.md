@@ -8,6 +8,12 @@ SupportOps: a multi-tenant AI customer-support platform (portfolio demo). Busine
 
 The full product brief is `docs/00-product-brief.md`. Read it before making design decisions. Do not contradict it without asking. Other planning docs live in `docs/` (ADRs in `docs/adr/`, numbered plans in `docs/plans/`, starting with `docs/plans/01-tech-stack-and-architecture-decisions.md`).
 
+The design and build order live in four docs. Read the relevant one before starting a milestone:
+- `docs/01-architecture.md`: components, data model, conversation graph, isolation strategy, request flows.
+- `docs/02-roadmap.md`: milestones M0a–M9 as vertical slices, with acceptance criteria and required tests.
+- `docs/03-eval-plan.md`: datasets, metrics, CI gates, publishing.
+- `docs/04-resume-map.md`: concept → milestone → file. Update its paths when a milestone lands.
+
 ## Current state
 
 Stack chosen; not yet scaffolded, so there are no build/test commands yet. Update the Commands section as soon as tooling exists. The stack is recorded in `docs/adr/` (index: `docs/adr/README.md`). Summary:
@@ -16,7 +22,7 @@ Stack chosen; not yet scaffolded, so there are no build/test commands yet. Updat
 - **Frontend:** Vite + React + TypeScript SPA.
 - **Data:** Neon Postgres + pgvector for everything, including LangGraph checkpoints, the job queue and rate limits. Tenant isolation via `tenant_id` + RLS.
 - **AI:** LangGraph `StateGraph` with `AsyncPostgresSaver`. LangChain chat-model interface with Groq primary and Gemini Flash-Lite fallback. fastembed with bge-small-en-v1.5 for embeddings and MiniLM-L6 for reranking.
-- **Safety, monitoring, quality:** Presidio, Prompt Guard 2 (Groq-hosted by default), Langfuse Cloud, own eval harness + Ragas.
+- **Safety, monitoring, quality:** Presidio, Prompt Guard 2 (Groq-hosted), Langfuse Cloud, own eval harness + Ragas.
 - **Isolation rule:** LangGraph checkpoint tables are outside RLS, so every path that reads or resumes graph state must go through the ownership guard (ADR-0011).
 - **Deploy:** Render free, with Oracle Always Free as the fallback if memory tests fail.
 

@@ -1,0 +1,422 @@
+# 01: Architecture
+
+- **Status:** Approved 2026-11-28 (plan 02). Not yet implemented; paths are planned.
+- **Sources of truth:** `docs/00-product-brief.md` (what), `docs/adr/` (why each choice). If this document and an ADR disagree, the ADR wins and this document is fixed.
+
+Constraint risks are marked **⚠ Constraint risk:** throughout. They are collected in §7.
+
+## 1. Components
+
+```mermaid
+flowchart LR
+    subgraph Browser
+        SPA[Vite + React SPA<br/>Cloudflare Pages]
+    end
+    subgraph API["FastAPI container (Render free, amd64)"]
+        R[API routers<br/>auth, chat, docs, admin]
+        AUTH[Auth dependency<br/>JWT cookie → Principal]
+        GR[Graph runner<br/>sole owner of checkpointer]
+        RET[Retrieval<br/>hybrid_search + reranker]
+        GUARD[Guardrails<br/>injection, PII, output, rate limits]
+        LLM[llm.get_model role<br/>budget reserve / reconcile]
+        W[Job worker<br/>asyncio task in lifespan]
+        EMB[fastembed<br/>bge-small + MiniLM-L6]
+    end
+    subgraph Neon["Neon Postgres (free)"]
+        APP[(app tables + RLS)]
+        VEC[(chunks: pgvector + tsvector)]
+        CK[(LangGraph checkpoints<br/>outside RLS)]
+        JOBS[(jobs, rate_counters, llm_calls)]
+    end
+    GROQ[Groq<br/>LLM + Prompt Guard 2]
+    GEM[Gemini Flash-Lite<br/>fallback + eval judge]
+    LF[Langfuse Cloud<br/>traces]
+
+    SPA -- "HTTPS + SSE" --> R
+    R --> AUTH
+    R --> GR
+    GR --> RET --> VEC
+    RET --> EMB
+    GR --> GUARD
+    GR --> LLM --> GROQ
+    LLM --> GEM
+    GUARD --> GROQ
+    GR --> CK
+    R --> APP
+    W --> JOBS
+    W --> EMB
+    W --> VEC
+    LLM -. "dev/eval only until M6" .-> LF
+```
+
+| Component | Responsibility | ADR |
+|---|---|---|
+| SPA | Customer chat (SSE via `fetch` + `ReadableStream`), suggested questions, admin dashboard, "waking up" banner | 0003, 0014 |
+| API routers | HTTP surface; every route gets a `Principal` from the auth dependency | 0002, 0012 |
+| Auth | argon2 passwords, HS256 JWT in httpOnly cookie, CSRF token, role dependencies, one-click demo login | 0012 |
+| Graph runner | Builds and runs the LangGraph `StateGraph`; the **only** module that touches the checkpointer; takes an `OwnedConversation`, never a raw ID | 0011 |
+| Retrieval | `hybrid_search` (vector top-k + full-text top-k, fused with RRF), optional cross-encoder rerank 20 → 5, wrapped as a LangChain `BaseRetriever` | 0005, 0009, 0010 |
+| Guardrails | Prompt Guard 2 (Groq), Presidio masking, deterministic output checks, Postgres rate limits | 0015–0018 |
+| LLM wrapper | `llm.get_model(role)` for roles `router`, `answer`, `judge`; Groq primary with Gemini fallback; reserves token budget before each call, reconciles after; writes `llm_calls` | 0007, 0008, 0018 |
+| Job worker | `SKIP LOCKED` claim, lease + heartbeat, reaper, fenced completion; runs ingestion, checkpoint pruning, demo-user cleanup | 0006 |
+| Neon Postgres | Everything: relational data, vectors, checkpoints, jobs, counters | 0004, 0013 |
+| Langfuse | Developer traces. The admin dashboard never reads it | 0019 |
+
+**Planned repo layout**
+
+```
+backend/
+  src/supportops/
+    api/            # routers: auth, chat, documents, admin, demo
+    auth/           # principal, jwt, passwords, csrf
+    db/             # engine, session (SET LOCAL app.tenant_id), models, repositories
+    graph/          # state.py, nodes/, build.py, runner.py (checkpointer lives here only)
+    tools/          # order lookup, list orders, create ticket, request refund, escalate
+    retrieval/      # embedder.py, hybrid_search.sql/.py, reranker.py, retriever.py
+    ingestion/      # loaders, chunking, pipeline
+    guardrails/     # injection.py, pii.py, output.py, rate_limit.py
+    llm/            # get_model, budget, providers config
+    jobs/           # worker, reaper, handlers
+    policy/         # refund_policy.py (pure Python, injectable clock)
+    observability/  # langfuse callback, llm_calls writer
+  migrations/       # Alembic
+  tests/            # unit, integration, isolation
+frontend/           # Vite + React + TS
+eval/               # datasets/, run.py, metrics/, cache/
+docs/
+```
+
+## 2. Data model
+
+Every tenant-owned table has `tenant_id uuid NOT NULL`, `ENABLE` + `FORCE ROW LEVEL SECURITY`, the policy `tenant_id = current_setting('app.tenant_id')::uuid`, and indexes that lead on `tenant_id` (ADR-0013). A test asserts this for every table that has a `tenant_id` column.
+
+```mermaid
+erDiagram
+    tenants ||--o{ users : has
+    tenants ||--o{ documents : owns
+    documents ||--o{ chunks : split_into
+    users ||--o{ conversations : "customer starts"
+    conversations ||--o{ messages : contains
+    users ||--o{ orders : places
+    orders ||--o{ order_items : contains
+    conversations ||--o{ tickets : escalates_to
+    orders ||--o{ refunds : "refund requested on"
+    refunds ||--|| approvals : "gated by"
+    conversations ||--o{ approvals : pauses_on
+    conversations ||--o{ tool_calls : logs
+```
+
+| Table | Key columns | Notes |
+|---|---|---|
+| `tenants` | `id`, `name`, `slug`, `settings jsonb` | Not RLS-scoped (looked up by slug at login). Two rows: Veloura Outfitters, the PM-app tenant |
+| `users` | `id`, `tenant_id`, `email`, `password_hash`, `role` (`admin`\|`customer`), `is_demo`, `expires_at` | `expires_at` is set for ephemeral demo customers (§4.3) |
+| `documents` | `id`, `tenant_id`, `title`, `source_type` (`pdf`\|`md`\|`url`), `source_uri`, `status` (`queued`\|`processing`\|`indexed`\|`failed`), `progress jsonb` (windows scanned / total), `error`, `uploaded_by` | Status mirrors the job state one-to-one (ADR-0006) |
+| `chunks` | `id`, `tenant_id`, `document_id`, `ordinal`, `text`, `embedding vector(384)`, `embedding_model`, `tsv tsvector`, `metadata jsonb` (page, heading path), `quarantined bool`, `guard_score` | HNSW index on `embedding`, GIN on `tsv`. Queries refuse to mix `embedding_model`. Quarantined chunks are never retrieved |
+| `conversations` | `id` (= LangGraph `thread_id`, random UUID), `tenant_id`, `customer_id`, `status` (`active`\|`awaiting_approval`\|`escalated`\|`closed`), `intent_last`, `created_at`, `updated_at` | RLS-covered anchor for the ownership guard |
+| `messages` | `id`, `tenant_id`, `conversation_id`, `role` (`user`\|`assistant`\|`system_event`), `content` (masked from M6), `citations jsonb` (chunk IDs + doc titles), `latency_ms` | The display/audit copy of the chat. The graph's own copy lives in checkpoints (§4.4) |
+| `orders` | `id`, `tenant_id`, `customer_id`, `order_number` (e.g. `VO-10023`), `status` (`processing`\|`shipped`\|`delivered`\|`cancelled`\|`returned`), `placed_at`, `delivered_at`, `total_cents`, `currency` | Seeded with dates relative to seed time (§3.4) |
+| `order_items` | `id`, `tenant_id`, `order_id`, `sku`, `name`, `size`, `qty`, `price_cents`, `final_sale bool` | |
+| `tickets` | `id`, `tenant_id`, `conversation_id`, `customer_id`, `category` (`complaint`\|`hard_case`\|`no_answer`\|`refund_followup`), `summary`, `transcript` (masked from M6), `status` (`open`\|`closed`) | Created by the `create_ticket` / `escalate` tools |
+| `refunds` | `id`, `tenant_id`, `order_id`, `customer_id`, `amount_cents`, `reason`, `status` (`requested`\|`approved`\|`rejected`\|`executed`), `mock bool = true`, `executed_at` | Never touches money: `executed` only flips a flag and writes a log line |
+| `approvals` | `id`, `tenant_id`, `conversation_id`, `refund_id`, `status` (`pending`\|`approved`\|`rejected`), `policy_result jsonb`, `decided_by`, `decided_at`, `decision_reason` | The audit record. Unique on `refund_id`. Resume reads `conversation_id` from here |
+| `tool_calls` | `id`, `tenant_id`, `conversation_id`, `tool_name`, `args` (masked from M6), `result_summary`, `status` (`ok`\|`error`\|`refused`), `latency_ms`, `created_at` | Dashboard tool-call log |
+
+**Supporting tables (from the ADRs):**
+
+| Table | Purpose | ADR |
+|---|---|---|
+| `jobs` | `type`, `tenant_id`, `payload`, `status`, `attempts`, `max_attempts`, `locked_by`, `lease_expires_at`, `heartbeat_at`, `run_after`, `last_error` | 0006 |
+| `rate_counters` | `(scope, key, window_start)` → `count` / `tokens_reserved` / `tokens_used` | 0018 |
+| `llm_calls` | `tenant_id`, `conversation_id`, `role`, `provider`, `model`, `prompt_tokens`, `completion_tokens`, `cost_estimate`, `latency_ms`, `fallback_used` | 0019 |
+| `guard_events` | `tenant_id`, `conversation_id`/`document_id`, `kind` (`injection`\|`pii`\|`output_leak`\|`rate_limit`), `detector`, `score`, `action` (`blocked`\|`flagged`\|`quarantined`) | 0015–0018 |
+| `answer_checks` | `tenant_id`, `message_id`, `citation_check_passed`, `abstained` (said "I don't know") | Feeds the M7 quality tiles |
+| `eval_runs` | `git_sha`, `run_at`, `suite`, `metrics jsonb` | Not tenant-scoped; loaded from `docs/eval/results/*.json` for the dashboard |
+| LangGraph `checkpoints`, `checkpoint_writes`, `checkpoint_blobs` | Library-owned graph state | 0011. **No `tenant_id`, outside RLS.** Protected only by the ownership guard (§4.2) |
+
+## 3. LangGraph conversation graph
+
+### 3.1 Graph
+
+```mermaid
+flowchart TD
+    START([user message]) --> IG[input_guard]
+    IG -->|blocked| OG
+    IG --> CI[classify_intent]
+    CI -->|question| RAG[rag_answer: retrieve, rerank, answer, citation check]
+    CI -->|order| OA[order_agent: ToolNode loop, lookup/list orders]
+    CI -->|refund| CD[collect_details]
+    CI -->|complaint / other| ESC[escalate: create ticket with transcript]
+    CD -->|details missing: ask customer| OG
+    CD --> RP[check_refund_policy: plain Python rules]
+    RP -->|not eligible| OG
+    RP -->|eligible| AG[approval_gate: interrupt]
+    AG -->|admin approves, Command resume| EX[execute_mock_refund: re-reads approval row]
+    AG -->|admin rejects| OG
+    EX --> NO[notify_outcome]
+    NO --> OG
+    RAG -->|no grounded answer, customer accepts human| ESC
+    RAG --> OG
+    OA --> OG
+    ESC --> OG
+    OG[output_guard] --> END([stream to client])
+```
+
+Same as ADR-0011, plus one explicit edge: `collect_details` can end the turn to ask the customer for a missing field (order number, reason). The next user message re-enters the graph and the classifier keeps the `refund` intent while `pending_action` is set.
+
+### 3.2 State
+
+```python
+class ConversationState(TypedDict):
+    messages: Annotated[list[AnyMessage], add_messages]
+    tenant_id: UUID            # from Principal at turn start; never from the LLM
+    customer_id: UUID          # from Principal at turn start; never from the LLM
+    intent: Literal["question", "order", "refund", "complaint", "other"] | None
+    retrieved: list[RetrievedChunk]   # chunk_id, document_id, score, rank
+    citations: list[UUID]             # chunk IDs the answer cites
+    pending_action: RefundDraft | None  # order_number, items, reason, amount
+    approval_id: UUID | None
+    guard: GuardResult | None         # input/output guard verdicts for routing
+```
+
+| Field | Written by | Read by |
+|---|---|---|
+| `messages` | runner (user turn), every answering node | all LLM nodes |
+| `tenant_id`, `customer_id` | runner, from the verified `OwnedConversation` | tools (injected), retrieval |
+| `intent` | `classify_intent` (`with_structured_output`) | router edges |
+| `retrieved`, `citations` | `rag_answer` | `output_guard` (citation check), SSE `citation` events |
+| `pending_action` | `collect_details`, `check_refund_policy` | `approval_gate`, `execute_mock_refund` |
+| `approval_id` | `request_refund` tool inside `check_refund_policy` path | `approval_gate`, `execute_mock_refund` |
+| `guard` | `input_guard`, `output_guard` | edges |
+
+### 3.3 Nodes
+
+| Node | Does | Side effects | Idempotency on resume |
+|---|---|---|---|
+| `input_guard` | Rate-limit check, Prompt Guard 2 on the user message (512-token windows), PII detection | `guard_events` row if flagged | Re-running is harmless (read-only except the event row, which is keyed by message ID) |
+| `classify_intent` | Structured output → `intent`. Keeps `refund` while `pending_action` is set | `llm_calls` row | — |
+| `rag_answer` | `hybrid_search` → rerank → grounded answer with fenced `<context>` → citation-ID check. If no chunk passes the threshold or the check fails: "I don't know" + offer a human | `llm_calls`, `answer_checks` | — |
+| `order_agent` | `ToolNode` loop over `lookup_order`, `list_orders` (customer-scoped) | `tool_calls` rows | — |
+| `collect_details` | Extracts `RefundDraft` from the conversation (structured output); asks for missing fields | — | Pure |
+| `check_refund_policy` | Plain Python rules (§3.4); if eligible, calls `request_refund`, which inserts `refunds(requested)` + `approvals(pending)` | DB rows | **Upsert keyed on `(conversation_id, order_id)`**: a re-run finds the existing pending approval instead of creating a second one |
+| `approval_gate` | `interrupt({"approval_id": ...})`. Conversation status → `awaiting_approval`; SSE `awaiting_approval` event | — | The only interrupt point. On resume, `interrupt()` returns the admin decision |
+| `execute_mock_refund` | Re-reads `approvals` under RLS; refuses unless `status = approved` and `decided_by` is set; flips `refunds.status = executed`, `mock = true` | DB update | `UPDATE … WHERE status = 'approved'` (a second run updates 0 rows) |
+| `notify_outcome` | Tells the customer approved/rejected and why | message | — |
+| `escalate` | `create_ticket` with the masked transcript; status → `escalated` | `tickets` row | Keyed on `(conversation_id, category)` |
+| `output_guard` | Citation IDs ⊆ retrieved IDs; leak scan (other tenant IDs, system prompt markers, unmasked PII); tool-arg Pydantic validation already happened in the tools | `guard_events` | Pure |
+
+**Interrupt and resume:**
+1. Admin calls `POST /admin/approvals/{id}/decision` with `approve|reject` and a reason.
+2. The endpoint loads the approval under RLS, requires `status = pending`, then calls `load_owned_conversation(principal, approval.conversation_id)`.
+3. It writes the decision (`decided_by`, `decided_at`) **first**. That row is the audit record and the thing `execute_mock_refund` trusts.
+4. It resumes with `Command(resume={"decision": ...})` and `thread_id = approval.conversation_id` from the row, never from the request body.
+5. The customer sees the outcome next time their chat stream is open (the SPA polls conversation status while `awaiting_approval`).
+
+**Tools.** All tools take only business arguments (order number, reason, summary). `tenant_id` and `customer_id` come from `InjectedState`. There is **no** tool that executes a refund.
+
+| Tool | Args from the LLM | Scope enforced in code |
+|---|---|---|
+| `lookup_order` | `order_number` | `WHERE tenant_id = state.tenant_id AND customer_id = state.customer_id`; not found → "no order with that number on your account" |
+| `list_orders` | `status?`, `limit?` | same |
+| `create_ticket` | `category`, `summary` | transcript built server-side from `messages` |
+| `request_refund` | `order_number`, `reason`, `items?` | only creates `requested` + `pending` rows |
+| `escalate` | `reason` | creates ticket, sets status |
+
+### 3.4 Refund policy (demo data, author can change)
+
+`check_refund_policy(order, draft, now: datetime)` is a pure function with an **injectable clock** (`now` is a parameter; production passes `clock.now()`, tests and evals pass a frozen date). Eligible only if all hold:
+
+1. `order.status == "delivered"`
+2. `now - order.delivered_at <= 30 days`
+3. No requested item is `final_sale`
+4. `draft.amount <= order.total_cents` (defaults to the item prices)
+5. No other `requested`/`approved` refund exists for the order
+
+Every eligible refund still waits for an admin (auto-approving small refunds is a nice-to-have). The result (each rule, pass/fail) is stored in `approvals.policy_result` so the admin sees why it was eligible.
+
+**Seed data is relative to seed time.** The seeder computes `placed_at` / `delivered_at` as offsets from `now()` at seed time (e.g. "delivered 5 days ago", "delivered 45 days ago"), so the demo always has both eligible and ineligible orders. Eval scenarios use a **frozen date** and fixed fixtures so their expected outcomes never drift.
+
+## 4. Tenant-isolation strategy
+
+### 4.1 Layers (defence in depth)
+
+| # | Layer | What it stops |
+|---|---|---|
+| 1 | **Principal from the JWT** (`tenant_id`, `user_id`, `role`). Nothing tenant-related is read from the request body | Forged tenant IDs |
+| 2 | **`SET LOCAL app.tenant_id`** at the start of every request transaction and every job transaction | Queries running without a tenant context (RLS returns zero rows) |
+| 3 | **Repository filters**: every query filters by `tenant_id`; customer-scoped queries (orders, conversations, refunds) also filter by `customer_id` | Mistakes in one layer |
+| 4 | **RLS, `FORCE`d, app connects as a non-owner role** | A missing filter in application code |
+| 5 | **Tools get IDs from graph state**, never from LLM arguments | Prompt injection asking for "order VO-1 of tenant B" |
+| 6 | **Retrieval** runs under RLS and with an explicit `tenant_id` predicate; quarantined chunks excluded | Cross-tenant citations |
+
+### 4.2 The checkpoint gap and the ownership guard
+
+LangGraph's checkpoint tables have no `tenant_id`, so layers 2–4 don't protect them. `load_owned_conversation(principal, conversation_id) -> OwnedConversation` is the single gate:
+
+- customer: `tenant_id = principal.tenant_id AND customer_id = principal.user_id`
+- admin: `tenant_id = principal.tenant_id AND role = admin`
+- otherwise **404** (same response for "doesn't exist" and "not yours")
+
+The graph runner's functions accept only `OwnedConversation`. A lint/test rule fails if anything outside `graph/runner.py` imports the checkpointer. Approve/reject resumes with the approval row's `conversation_id`. Checkpoint pruning runs per tenant through the same guard.
+
+### 4.3 Public demo isolation (ephemeral demo customers)
+
+- **One-click "Try as customer"** creates a fresh `users` row in Veloura (`role = customer`, `is_demo = true`, `expires_at = now() + 24h`) and **copies the sample order set** to that user, with dates relative to now. It then issues the JWT. Visitors therefore never share orders, conversations, refunds or tickets.
+- **One-click "Try as admin"** logs into a demo admin for Veloura with `can_upload = false`. Upload routes check this flag in code and return 403. The demo admin sees the approvals queue and conversations of the Veloura tenant (that is what an admin does), but visitor messages are PII-masked from M6.
+- **TTL cleanup:** a periodic job deletes expired demo users and everything they own (conversations, checkpoints via the guard, messages, orders, refunds, approvals, tickets, tool calls).
+- **Limits:** per-IP cap on demo-user creation per hour, plus the per-user token budget (ADR-0018).
+
+### 4.4 Where raw vs masked text lives
+
+| Store | Text | From |
+|---|---|---|
+| LangGraph checkpoints (`messages` in state) | **Raw** (the model needs the real order number, size, etc. to act) | always |
+| `messages` table | Masked | M6 |
+| `tool_calls.args`, `guard_events`, app logs | Masked | M6 |
+| Langfuse traces | Masked | M6 (before M6: dev and eval runs only, on fictional data, no production tracing) |
+| `tickets.transcript` | Masked | M6 |
+| Prompt Guard requests (third party) | Masked first | M6 |
+| `chunks.text` | As uploaded (tenant documents, not customer PII) | always |
+
+Because checkpoints hold raw text, they are the most sensitive store: they're reachable only through the ownership guard, pruned to the latest few per thread, and deleted with expired demo users.
+
+### 4.5 Isolation tests (written first, M1/M4)
+
+- Every repository function, endpoint, retriever and tool returns zero cross-tenant rows with two seeded tenants.
+- Raw SQL as the app role with tenant A set cannot read tenant B rows.
+- Every table with `tenant_id` has RLS enabled and forced.
+- Graph state (ADR-0013): cross-tenant and cross-customer history reads → 404; cross-tenant resume → 404, checkpoint unchanged, approval still `pending`; cross-customer stream → 404, no new checkpoint; forged thread ID in approve body ignored; route-coverage test for the guard.
+- Demo: two ephemeral demo customers can't see each other's orders, conversations or refunds; demo admin upload → 403; expired demo user's rows (and checkpoints) are gone after cleanup.
+
+## 5. Request flows for the 7 core user flows
+
+### Flow 1: Admin sets up the knowledge base
+
+```mermaid
+sequenceDiagram
+    actor A as Admin
+    participant API
+    participant DB as Neon
+    participant W as Worker
+    participant PG as Prompt Guard (Groq)
+    A->>API: POST /documents (file or URL)
+    API->>DB: insert documents(queued) + jobs(queued)
+    API-->>A: 202 {document_id, status: queued}
+    W->>DB: claim job (SKIP LOCKED, lease)
+    W->>DB: documents.status = processing
+    W->>W: parse (pypdf / markdown / trafilatura) → split
+    loop each chunk window (≤512 tokens, throttled ~30/min)
+        W->>PG: scan
+        W->>DB: heartbeat + progress
+    end
+    W->>W: embed (fastembed, bge-small)
+    W->>DB: delete old chunks + insert new (one tx); flagged chunks quarantined
+    W->>DB: documents.status = indexed (fenced on locked_by)
+    A->>API: GET /documents (polls)
+    API-->>A: statuses + progress
+```
+
+Failure path: parse error or `max_attempts` reached → `failed` with `error`; repeated 429s → back to `queued` with a later `run_after` (not a failure).
+
+### Flow 2: Customer asks a policy question
+
+```mermaid
+sequenceDiagram
+    actor C as Customer
+    participant API
+    participant G as Graph runner
+    participant R as Retrieval
+    participant L as LLM (Groq → Gemini)
+    C->>API: POST /chat/{id}/messages (SSE)
+    API->>API: Principal; load_owned_conversation
+    API->>G: run(owned, message)
+    G->>G: input_guard
+    G->>L: classify_intent → question
+    G->>R: hybrid_search (vector + FTS, RRF) → rerank 20→5
+    G->>L: grounded answer with fenced context, cite chunk IDs
+    L-->>C: token events (streamed)
+    G->>G: output_guard: cited IDs ⊆ retrieved?
+    G-->>C: citation events, suggestions, done
+```
+
+If retrieval scores are below threshold or the citation check fails, the answer is replaced by "I couldn't find this in Veloura's documents. Would you like me to connect you with a person?" plus a suggestion button that routes to `escalate`.
+
+### Flow 3: Customer asks about their order
+
+1. `input_guard` → `classify_intent` = `order`.
+2. `order_agent` calls `lookup_order(order_number="VO-10023")`. `tenant_id` and `customer_id` are injected from state.
+3. The tool queries under RLS with both filters. Another customer's order number returns "not found on your account", identical to a nonexistent one.
+4. `tool_calls` row written; SSE `tool_call` event shows "Looked up order VO-10023".
+5. The LLM phrases the status; `output_guard` scans for other-tenant identifiers.
+
+### Flow 4: Customer requests a refund (human in the loop)
+
+```mermaid
+sequenceDiagram
+    actor C as Customer
+    actor A as Admin
+    participant API
+    participant G as Graph runner
+    participant DB as Neon
+    C->>API: "I want a refund for VO-10023, wrong size"
+    API->>G: run (owned conversation)
+    G->>G: classify_intent → refund; collect_details
+    G->>G: check_refund_policy(order, draft, now) → eligible
+    G->>DB: upsert refunds(requested) + approvals(pending)
+    G->>G: approval_gate: interrupt()
+    G-->>C: awaiting_approval event ("an agent will review this")
+    A->>API: GET /admin/approvals
+    A->>API: POST /admin/approvals/{id}/decision (approve, reason)
+    API->>DB: load approval (RLS, pending) → load_owned_conversation
+    API->>DB: write decision (decided_by, decided_at)
+    API->>G: Command(resume=decision), thread_id = approval.conversation_id
+    G->>DB: execute_mock_refund: re-read approval; approved? flip refunds → executed
+    G->>G: notify_outcome → output_guard
+    G-->>C: outcome message (seen on next poll / stream)
+```
+
+Ineligible: the customer is told which rule failed and offered a human. Rejected: `notify_outcome` explains, no refund row changes beyond `rejected`. Every step writes `tool_calls` / `approvals` / `messages`.
+
+### Flow 5: Complaint or hard case
+
+1. `classify_intent` = `complaint` (or `other` with low confidence, or the customer asks for a person).
+2. `escalate` builds the transcript server-side from `messages` (masked from M6) and calls `create_ticket(category, summary)`.
+3. Conversation status → `escalated`; the customer gets the ticket number; the ticket appears in the admin dashboard.
+
+### Flow 6: Admin monitors
+
+All reads come from our own tables under RLS, never from Langfuse:
+
+| Panel | Source |
+|---|---|
+| Conversations (list + transcript) | `conversations`, `messages` (transcript view goes through the ownership guard) |
+| Tool-call log | `tool_calls` |
+| Pending approvals | `approvals` + `refunds` + `policy_result` |
+| Cost and response time | `llm_calls` (tokens × configured price, p50/p95 latency), `messages.latency_ms` |
+| Quality scores | latest `eval_runs`, citation-check pass rate and "I don't know" rate from `answer_checks` |
+
+### Flow 7: Quality is measured
+
+1. A PR triggers CI: lint, types, unit, integration, isolation tests, then `eval/run.py --suite deterministic`.
+2. The runner seeds a fresh eval tenant from fixtures with a frozen clock, runs retrieval, action and attack datasets (fake LLM where the metric allows), and computes metrics.
+3. Metrics are compared with thresholds in `eval/thresholds.toml`; any gate failing fails the PR.
+4. On manual dispatch, `--suite llm` runs live-model scenarios and Ragas (judge on Gemini, cached, optional subset).
+5. Results go to `docs/eval/results/<date>-<sha>.json`; a script rewrites the README table. Details: `docs/03-eval-plan.md`.
+
+## 6. Streaming events (SSE)
+
+`token`, `citation`, `tool_call`, `awaiting_approval`, `suggestions`, `error`, `done` (ADR-0014). Driven by `graph.astream(stream_mode=["messages", "updates", "custom"])`. Only `rag_answer`, `order_agent` and `notify_outcome` tokens are streamed; classifier tokens are not.
+
+**Streaming vs output guard.** Tokens are streamed before `output_guard` runs. The citation check therefore works on citation markers as they arrive, and if the final check fails the client receives an `error`-style replacement event that swaps the answer for the "I don't know" message. This is a known tradeoff (latency vs a brief flash of an unverified answer); buffering the full answer is the fallback if evals show frequent replacements.
+
+## 7. Constraint risks
+
+| Risk | Where | Mitigation |
+|---|---|---|
+| **⚠ Render RAM** (512 MB per third-party reports, unconfirmed) with LangGraph, Presidio + spaCy, two ONNX models | API container | M0b memory spike with the real dependency set, reranker on and off; switch to Oracle (arm64 build then) if RSS > ~90% of the confirmed limit or any OOM kill (ADR-0023) |
+| **⚠ Groq token limits** (e.g. 200K TPD on one model): **an estimate of ~30-35 turns/day per model**, from ~3K tokens/call × 2 calls/turn. To be measured in M3 from `llm_calls` | Chat, evals | Token budget per call, 80% headroom, Gemini fallback, per-environment keys, cached eval responses |
+| **⚠ Prompt Guard 30 RPM** | Ingestion, chat | Token bucket with chat priority; heuristic fallback at chat time; slow ingestion is acceptable |
+| **⚠ Neon 1 GB** | Checkpoints, vectors | Prune checkpoints to latest N per thread; delete expired demo users; 384-dim vectors |
+| **⚠ Neon cold start** (scale to zero after 5 min) | First request | Waking banner; health check warms DB |
+| **⚠ Langfuse 50k units/month** | Traces | Dev/eval only until M6, then sampled production traces |
+| **⚠ Laptop CPU** (15 W i5) | Embedding, eval runs | Cap onnxruntime threads at 4; small corpus; no Docker Desktop (images built in CI or on Render) |
+| psycopg async on Windows | Dev | Selector event loop; smoke test in M0a |
