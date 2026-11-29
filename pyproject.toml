@@ -1,0 +1,69 @@
+[project]
+name = "supportops"
+version = "0.1.0"
+description = "Multi-tenant AI customer-support platform (portfolio demo)."
+readme = "README.md"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "alembic>=1.20.1",
+    "fastapi>=0.165.0",
+    "psycopg[binary]>=3.3.9",
+    "pydantic-settings>=2.16.3",
+    "sqlalchemy[asyncio]>=2.1.9",
+    "uvicorn[standard]>=0.55.0",
+]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0",
+    "mypy>=2.4.1",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.6",
+]
+eval = []
+
+[build-system]
+requires = ["uv_build>=0.11,<0.12"]
+build-backend = "uv_build"
+
+# The package lives in backend/src/supportops, not ./src, because this is a monorepo.
+[tool.uv.build-backend]
+module-name = "supportops"
+module-root = "backend/src"
+
+[tool.uv]
+default-groups = ["dev"]
+
+# ---------- ruff ----------
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+src = ["backend/src", "backend/tests"]
+extend-exclude = ["frontend", "venv", "docs"]
+
+[tool.ruff.lint]
+# E/W pycodestyle, F pyflakes, I isort, B bugbear, UP pyupgrade, ASYNC async pitfalls,
+# S bandit (security), SIM simplify, RUF ruff-specific.
+select = ["E", "W", "F", "I", "B", "UP", "ASYNC", "S", "SIM", "RUF"]
+
+[tool.ruff.lint.per-file-ignores]
+"backend/tests/**" = ["S101"]  # assert is the point of a test
+
+# ---------- mypy ----------
+[tool.mypy]
+python_version = "3.13"
+strict = true
+mypy_path = "backend/src"
+packages = ["supportops"]
+plugins = ["pydantic.mypy"]
+
+# ---------- pytest ----------
+[tool.pytest.ini_options]
+testpaths = ["backend/tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "integration: needs a real Postgres (DATABASE_URL); skipped when it is not set",
+]
+addopts = "-ra --strict-markers"
