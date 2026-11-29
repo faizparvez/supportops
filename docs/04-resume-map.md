@@ -2,7 +2,7 @@
 
 - **Status:** Approved 2026-11-28 (plan 02).
 - **Purpose:** for each concept on the resume, where it is built, where the code lives, and how to explain it in one breath.
-- **Paths are planned** (layout in `docs/01-architecture.md` §1). When a milestone lands, replace the planned path with the real file and drop the *(planned)* marker. Each milestone's `docs/learning/` note carries the longer explanation and interview questions.
+- **Paths are planned** (layout in `docs/01-architecture.md` §1). When a milestone lands, replace the planned path with the real file and drop the *(planned)* marker. Longer explanations and interview questions go in local, gitignored study notes in `docs/learning/`.
 
 ## Core AI engineering
 
