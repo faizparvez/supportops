@@ -16,7 +16,7 @@ The design and build order live in four docs. Read the relevant one before start
 
 ## Current state
 
-M0a scaffold landed: FastAPI `/health`, Alembic baseline, Vite SPA, CI. See Commands below. The stack is recorded in `docs/adr/` (index: `docs/adr/README.md`). Summary:
+M0a done: FastAPI `/health` (DB OK against Neon dev), Alembic baseline, Vite SPA, CI with integration tests. Next: M0b (memory spike + Render deploy). See Commands below. The stack is recorded in `docs/adr/` (index: `docs/adr/README.md`). Summary:
 
 - **Backend:** Python 3.13 + uv, FastAPI, SQLAlchemy 2 async + Alembic, psycopg 3.
 - **Frontend:** Vite + React + TypeScript SPA.

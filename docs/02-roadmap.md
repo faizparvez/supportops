@@ -34,7 +34,6 @@ Each milestone lists: Goal · Tasks · Acceptance criteria · Tests required · 
   - Vite + React + TS app with Tailwind + shadcn/ui, TanStack Query; a page that calls `/health`.
   - ruff, mypy, pytest + pytest-asyncio; ESLint, `tsc`, Vitest.
   - GitHub Actions: lint, types, unit, integration (pgvector/pgvector:pg17 service container), frontend checks.
-  - Repo-local, gitignored model cache dir and a `scripts/download_models.sh` (bash).
   - Fill CLAUDE.md "Commands".
 - **Acceptance criteria:** fresh clone → documented bash commands install, run and test on Windows Git Bash; CI green on a PR; `/health` returns DB OK against Neon dev.
 - **Tests required:** health endpoint (httpx `AsyncClient`); **Selector-loop smoke test** (async psycopg query on Windows); migration up/down on the CI Postgres.
@@ -47,6 +46,7 @@ Each milestone lists: Goal · Tasks · Acceptance criteria · Tests required · 
 - **Goal:** retire the biggest hosting risk on day one: does the real dependency set fit Render free?
 - **Tasks:**
   - Confirm Render's free-instance RAM on Render's own pricing page or dashboard; record it in ADR-0023.
+  - Repo-local, gitignored model cache dir (`.models/`, already in `.gitignore`) and a `scripts/download_models.sh` (bash). It lands here because fastembed and the models first arrive with the spike.
   - Dockerfile (`linux/amd64` only for now) with models baked in. **Build in GitHub Actions (push to GHCR) or on Render's builder, never locally** (no Docker Desktop on the laptop).
   - A `/spike` startup path that imports and initialises the **real dependency set**: LangGraph + LangChain (+ `langgraph-checkpoint-postgres`), Presidio + spaCy `en_core_web_sm`, fastembed embedder (bge-small) **and** reranker (MiniLM-L6), SQLAlchemy + psycopg with a live Neon connection.
   - Run one embed + one rerank + one Presidio analyse + one DB round trip; record peak and steady RSS **with reranker on and off** (flag).
