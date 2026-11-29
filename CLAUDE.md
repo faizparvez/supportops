@@ -60,12 +60,12 @@ Stack chosen; not yet scaffolded, so there are no build/test commands yet. Updat
 ## Working rules
 
 - Plan before coding on any milestone-sized task, and wait for approval.
-- Build in small vertical slices: one feature = one branch = tests + docs + commit.
+- Build in small vertical slices: one feature = tests + docs + commit. The user creates and switches branches.
 - Write tests first for tenant isolation, approvals, and guardrails.
 - Security rules (tenant scoping, approvals) live in code, never only in prompt instructions.
 - Never commit secrets. Use `.env` (gitignored) and keep `.env.example` current.
 - Record every significant technical decision as an ADR in `docs/adr/` (context, options, decision, tradeoffs).
-- After each feature, add a short note in `docs/learning/` (how it works, key tradeoffs, likely interview questions).
+- After each feature, the user runs /learn. docs/learning/ is gitignored: never commit it or link to it from committed docs.
 - The author is a student who must explain every part in interviews: prefer clear, idiomatic code over clever abstractions, and briefly explain non-obvious choices.
 
 ## Out of scope
@@ -75,3 +75,12 @@ Real payments/refunds, voice, enterprise features (SSO, billing, compliance), fi
 ## Commands
 
 (To be filled in after scaffolding: install, run, test, lint, eval.)
+
+<!-- learning-kit:start -->
+## Learning workflow
+
+- The learner is described in `docs/learning/PROFILE.md`; kit settings are in `.claude/learning.conf`. Notes are written by the `/primer` and `/learn` skills, which run in subagents. Do not write teaching content in the chat yourself unless asked.
+- While implementing, whenever you make a non-obvious choice, append ONE line to `docs/learning/.decisions-log.md`: `<branch> | <decision> | <why> | <alternative rejected>`. Do not explain it at length in chat. `/learn` turns these lines into the note.
+- Every implementation plan lists the new concepts it introduces and ends with the task "run /learn". A hook blocks `git push` from a feature branch that changes code without a learning note.
+- Give public functions a short docstring that says WHY they exist.
+<!-- learning-kit:end -->

@@ -1,7 +1,7 @@
 # 02: Roadmap
 
 - **Status:** Approved 2026-11-28 (plan 02).
-- **Shape:** thin vertical slices. One milestone = one branch = tests + docs + a `docs/learning/` note + commit (CLAUDE.md). Each milestone is planned in detail and approved before coding starts.
+- **Shape:** thin vertical slices. One milestone = tests + docs + commit, on a branch the author creates. Each milestone is planned in detail and approved before coding starts.
 - **Demoable early:** login works after M1, documents index after M2, and **a real cited, streaming chat exists after M3**. Every later milestone adds a visible capability on top.
 
 Each milestone lists: Goal · Tasks · Acceptance criteria · Tests required · Eval metric it moves · AI concepts demonstrated · ⚠ Constraint risks. What is demoable after each slice is in the overview table.
@@ -51,7 +51,7 @@ Each milestone lists: Goal · Tasks · Acceptance criteria · Tests required · 
   - A `/spike` startup path that imports and initialises the **real dependency set**: LangGraph + LangChain (+ `langgraph-checkpoint-postgres`), Presidio + spaCy `en_core_web_sm`, fastembed embedder (bge-small) **and** reranker (MiniLM-L6), SQLAlchemy + psycopg with a live Neon connection.
   - Run one embed + one rerank + one Presidio analyse + one DB round trip; record peak and steady RSS **with reranker on and off** (flag).
   - Measure cold start (sleep → first 200).
-  - Write the result and the Render-vs-Oracle decision into ADR-0023 (and a `docs/learning/` note).
+ - Write the result and the Render-vs-Oracle decision into ADR-0023.
 - **Acceptance criteria:** image builds in CI; Render serves `/health`; a table of RSS (reranker on/off), cold start, image size is committed; decision recorded. **Switch trigger:** RSS > ~90% of the confirmed limit with reranker on, or any OOM kill → plan Oracle (then add an `arm64` build).
 - **Tests required:** CI job builds the image and runs `/health` in the container; a script prints RSS after warm-up.
 - **Eval metric moved:** none; produces the RAM / cold-start baseline.
