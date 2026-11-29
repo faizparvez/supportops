@@ -106,7 +106,7 @@ venv/Scripts/python -m alembic -c backend/alembic.ini revision -m "<message>"
 ```
 
 - Tests read `TEST_DATABASE_URL` (Neon `test` branch), never `DATABASE_URL` (dev): `backend/tests/conftest.py` swaps it in, because integration tests migrate down and up.
-- Background servers: start them with the Bash tool's `run_in_background`, not `( cmd & )` subshells, and stop them with PowerShell `Stop-Process`. Compound Bash commands (subshells, `for … $(…)` loops) trip the `git push` learning-gate hook filter.
+- Background servers: start them with the Bash tool's `run_in_background`, not `( cmd & )` subshells, and stop them with PowerShell `Stop-Process`.
 
 <!-- learning-kit:start -->
 ## Learning workflow
