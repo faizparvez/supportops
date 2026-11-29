@@ -1,5 +1,6 @@
 """Liveness/readiness endpoint used by the frontend, CI and Render's health check."""
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from typing import Annotated, Literal
@@ -11,6 +12,8 @@ from supportops.db.engine import get_engine, ping
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["health"])
+
+PING_TIMEOUT_SECONDS = 6  # a little above the engine's connect_timeout
 
 DbStatus = Literal["ok", "error", "not_configured"]
 DbCheck = Callable[[], Awaitable[DbStatus]]
@@ -27,7 +30,10 @@ async def check_db() -> DbStatus:
     if engine is None:
         return "not_configured"
     try:
-        await ping(engine)
+        # Belt and braces over connect_timeout: a health probe must answer even if the DB hangs
+        # mid-query (Render marks the service down if /health itself times out).
+        async with asyncio.timeout(PING_TIMEOUT_SECONDS):
+            await ping(engine)
     except Exception:
         logger.exception("Health check: database ping failed")
         return "error"

@@ -7,6 +7,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from supportops.config import get_settings
 
+CONNECT_TIMEOUT_SECONDS = 5
+
 
 @lru_cache
 def get_engine() -> AsyncEngine | None:
@@ -15,7 +17,14 @@ def get_engine() -> AsyncEngine | None:
     if url is None:
         return None
     # pool_pre_ping: Neon suspends idle compute, so stale connections are common.
-    return create_async_engine(url, pool_pre_ping=True, pool_size=5, max_overflow=5)
+    # connect_timeout (libpq, seconds): fail fast instead of hanging on an unreachable host.
+    return create_async_engine(
+        url,
+        pool_pre_ping=True,
+        pool_size=5,
+        max_overflow=5,
+        connect_args={"connect_timeout": CONNECT_TIMEOUT_SECONDS},
+    )
 
 
 async def ping(engine: AsyncEngine) -> None:
