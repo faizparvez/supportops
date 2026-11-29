@@ -46,7 +46,12 @@ CLAUDE.md requires tests first for tenant isolation, approvals and guardrails. L
 
 ## Revisit when
 
-The test suite gets slow enough to need parallelisation (pytest-xdist).
+- The test suite gets slow enough to need parallelisation (pytest-xdist).
+- `typescript-eslint` supports TypeScript 7 (see the scaffold note below).
+
+## Scaffold note (2026-11-29, M0a)
+
+The Vite template now ships TypeScript 7 (the native Go compiler) with **oxlint** instead of ESLint. `typescript-eslint` 8.74 only supports TypeScript `<6.1`, so we **pin TypeScript `~6.0`** and keep ESLint as decided above. The alternative was to accept TS 7 and replace ESLint with oxlint. We rejected that for now because it gives up typed lint rules and the React hooks plugin's full rule set. Revisit when `typescript-eslint` supports TS 7, or if oxlint reaches rule parity.
 
 ## Sources
 

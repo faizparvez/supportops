@@ -16,7 +16,7 @@ The design and build order live in four docs. Read the relevant one before start
 
 ## Current state
 
-Stack chosen; not yet scaffolded, so there are no build/test commands yet. Update the Commands section as soon as tooling exists. The stack is recorded in `docs/adr/` (index: `docs/adr/README.md`). Summary:
+M0a scaffold landed: FastAPI `/health`, Alembic baseline, Vite SPA, CI. See Commands below. The stack is recorded in `docs/adr/` (index: `docs/adr/README.md`). Summary:
 
 - **Backend:** Python 3.13 + uv, FastAPI, SQLAlchemy 2 async + Alembic, psycopg 3.
 - **Frontend:** Vite + React + TypeScript SPA.
@@ -41,7 +41,7 @@ Stack chosen; not yet scaffolded, so there are no build/test commands yet. Updat
 
 - Dependencies are managed with **uv**: `pyproject.toml` declares them, and `uv.lock` pins them (commit both). Add packages with `uv add <pkg>`, never `pip install`.
 - The virtual environment is `venv/` at the repo root (gitignored), created by uv with `UV_PROJECT_ENVIRONMENT=venv`. Never install packages globally.
-- The existing `venv/` was created with 3.14 and must be recreated with 3.13 at scaffold time.
+- `UV_PROJECT_ENVIRONMENT=venv` must be set for every `uv` command (export it in the same command; shell state does not persist), or uv creates a stray `.venv/`.
 - Never activate it (shell state does not persist between your commands). Call it directly in Git Bash style: `venv/Scripts/python -m pytest`, `venv/Scripts/python -m <tool>`.
 
 ## Architectural requirements (from the brief)
@@ -74,7 +74,39 @@ Real payments/refunds, voice, enterprise features (SSO, billing, compliance), fi
 
 ## Commands
 
-(To be filled in after scaffolding: install, run, test, lint, eval.)
+All commands run from the repo root in Git Bash. Full explanations are in `README.md`.
+
+```bash
+# Install
+export UV_PROJECT_ENVIRONMENT=venv && uv sync          # Python 3.13 + locked deps into venv/
+(cd frontend && npm install)
+
+# Run (two processes). --loop is required on Windows (psycopg async needs a Selector loop).
+venv/Scripts/python -m uvicorn supportops.main:app --reload --reload-dir backend/src --loop supportops.eventloop:selector_loop
+(cd frontend && npm run dev)                            # http://localhost:5173
+
+# Everything CI runs
+bash scripts/check.sh
+
+# Backend
+venv/Scripts/python -m pytest                           # unit + integration (integration skips without TEST_DATABASE_URL)
+venv/Scripts/python -m pytest -m "not integration"      # unit only
+venv/Scripts/python -m pytest backend/tests/unit/test_health.py::test_health_returns_ok   # single test
+venv/Scripts/python -m ruff check . && venv/Scripts/python -m ruff format --check .
+venv/Scripts/python -m mypy
+
+# Frontend (in frontend/)
+npm run lint && npm run typecheck && npm test && npm run build
+
+# Migrations
+venv/Scripts/python -m alembic -c backend/alembic.ini upgrade head
+venv/Scripts/python -m alembic -c backend/alembic.ini revision -m "<message>"
+
+# Eval: not yet (M3).
+```
+
+- Tests read `TEST_DATABASE_URL` (Neon `test` branch), never `DATABASE_URL` (dev): `backend/tests/conftest.py` swaps it in, because integration tests migrate down and up.
+- Background servers: start them with the Bash tool's `run_in_background`, not `( cmd & )` subshells, and stop them with PowerShell `Stop-Process`. Compound Bash commands (subshells, `for … $(…)` loops) trip the `git push` learning-gate hook filter.
 
 <!-- learning-kit:start -->
 ## Learning workflow
