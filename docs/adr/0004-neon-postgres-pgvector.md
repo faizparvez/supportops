@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-28
+- **Revised:** 2026-12-13 (M0a: every connection, app requests included, uses Neon's **direct** endpoint; the pooled endpoint is not used. See "Direct endpoint only" below.)
 
 ## Context
 
@@ -27,7 +28,18 @@ Use **Neon Postgres + pgvector** for everything:
 - One project with branches: `main` (demo), `dev` and `test`.
 - Driver: **psycopg 3**. It has Windows cp313 wheels and is the same driver the LangGraph checkpointer uses.
 - ORM: **SQLAlchemy 2 (async)**, with migrations in **Alembic**.
-- The job worker and checkpointer use Neon's **direct (unpooled)** connection string. Short request queries may use the pooled one.
+- All connections use Neon's **direct (unpooled)** connection string: app requests, the job worker, the checkpointer, Alembic and tests (revised 2026-12-13; previously request queries could use the pooled one).
+
+### Direct endpoint only (revised 2026-12-13)
+
+Neon's pooled endpoint (`-pooler` in the hostname) is PgBouncer in **transaction mode**: each transaction may land on a different server connection. We use the direct endpoint for every connection because:
+
+- **Migrations.** Alembic runs DDL and holds a transaction across the whole upgrade. That's safest on a plain session, and Neon's own docs recommend the direct string for schema changes.
+- **Tenant context in M1.** RLS reads `current_setting('app.tenant_id')`, set per transaction with `SET LOCAL` (ADR-0013). `SET LOCAL` does survive transaction pooling, but a plain `SET` would not: under the pooler it could stay on a server connection and reach another tenant's request. On a direct connection, setting behaviour is ordinary Postgres, so the isolation tests check the same thing production runs.
+- **One behaviour everywhere.** CI's `pgvector/pgvector:pg17` container has no pooler. Using the direct endpoint keeps dev, test, CI and the demo identical.
+- **We already pool.** SQLAlchemy keeps a small pool (`pool_size=5`, `max_overflow=5`, `pool_pre_ping`), which is plenty for one demo instance. A second pooler would add little.
+
+**Tradeoff:** direct connections count against Neon's connection limit for the compute size. With one app instance and a pool of at most 10, we stay well under it. Revisit if we run several instances.
 
 ## Consequences and tradeoffs
 
@@ -47,10 +59,11 @@ Use **Neon Postgres + pgvector** for everything:
 
 ## Revisit when
 
-Storage nears 1 GB, or Neon changes its free plan.
+Storage nears 1 GB, Neon changes its free plan, or more than one app instance pushes direct connections toward Neon's limit (then consider the pooled endpoint for request traffic, with a test that no session-level `SET` is used).
 
 ## Sources
 
 - https://neon.com/docs/introduction/free-tier
+- https://neon.com/docs/connect/connection-pooling
 - https://neon.com/guides/neon-vs-supabase-free-plan
 - https://pypi.org/project/psycopg-binary
