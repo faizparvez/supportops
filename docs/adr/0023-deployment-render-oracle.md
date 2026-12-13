@@ -4,6 +4,7 @@
 - **Date:** 2026-11-28
 - **Revised:** 2026-11-28 (verification review: Render's 512 MB marked unconfirmed; it becomes a pre-milestone check)
 - **Revised:** 2026-11-28 (plan 02: image is `linux/amd64` only for now and is built in GitHub Actions or on Render, never locally; `arm64` is added only if we switch to Oracle. The memory spike, milestone M0b, loads the real dependency set with the reranker on and off.)
+- **Revised:** 2026-12-13 (M0a: `GET /health` always returns 200 and reports the database in a separate `db` field. See "Health check contract" below.)
 
 ## Context
 
@@ -48,6 +49,23 @@ Also evaluated and not chosen:
   - traces on **Langfuse Cloud** (ADR-0019)
   - optionally, the image on GitHub Container Registry
 - **Cold start:** the SPA shows a "waking up the demo" banner while the API health check is pending.
+
+### Health check contract (revised 2026-12-13)
+
+Render's health check path is `GET /health` (`backend/src/supportops/api/health.py`). It **always returns HTTP 200** while the process is up. The body reports the database separately:
+
+```json
+{"status": "ok", "db": "ok" | "error" | "not_configured"}
+```
+
+Why the database doesn't decide the status code:
+
+- **Render restarts on failed health checks.** If `/health` returned 503 whenever the database was unreachable, a database problem would make Render restart an API process that is working fine. Restarting can't fix a database outage. It only adds a cold start on top.
+- **Neon wakes up slowly.** Neon suspends the compute after 5 minutes idle (ADR-0004). The first query after that waits for it to wake. A health probe that lands during a wake-up shouldn't count as the API being down.
+- **The probe must always answer.** The DB ping is bounded by libpq `connect_timeout=5` and `asyncio.timeout(6)`. Without them, an unreachable database hung the endpoint indefinitely on Windows, which would also have looked like a dead process to Render.
+- **Callers still see the DB state.** The SPA's wake-up banner and CI read the `db` field. Error details are logged on the server, never returned in the response.
+
+Tradeoff: an instance with a permanently broken `DATABASE_URL` stays "healthy" to Render. That's acceptable for a single-instance demo; the `db` field and the logs show it. If we ever need traffic routing by DB state, add a separate readiness path rather than changing `/health`.
 
 ## Consequences and tradeoffs
 

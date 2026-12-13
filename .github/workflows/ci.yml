@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# A newer push to the same branch/PR cancels the older run.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Backend (ruff, mypy, pytest)
+    runs-on: ubuntu-latest
+    env:
+      UV_PROJECT_ENVIRONMENT: venv
+      # Integration tests run against the service container below (never a real Neon branch).
+      TEST_DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/supportops_test
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: supportops_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+
+      # setup-uv publishes only exact tags (no floating v10), so pin the commit SHA.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Install Python 3.13 and locked dependencies
+        run: uv sync --locked
+
+      - name: Lint (ruff)
+        run: venv/bin/python -m ruff check .
+
+      - name: Format check (ruff)
+        run: venv/bin/python -m ruff format --check .
+
+      - name: Types (mypy)
+        run: venv/bin/python -m mypy
+
+      - name: Tests (unit + integration)
+        run: venv/bin/python -m pytest
+
+  frontend:
+    name: Frontend (eslint, tsc, vitest, build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build

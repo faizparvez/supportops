@@ -21,7 +21,8 @@ You are writing a permanent learning note. You do NOT see the main conversation,
 ## Choose the note type
 
 - **Feature note** (the branch changed files under `CODE_DIRS`): `<NOTES_DIR>/features/NN-<slug>.md`, sections 1-11.
-- **Decisions note** (only docs or plans changed): `<NOTES_DIR>/decisions/NN-<slug>.md`, sections 1-4 and 8-11. In section 4 cover EVERY decision: the problem, the options, what was chosen, what was given up, an everyday analogy, a 2-sentence interview answer.
+- **Decisions note** (only docs or plans changed): `<NOTES_DIR>/decisions/NN-<slug>.md`, sections 1-4 and 8-11.
+- **Planning note** (topic is `planning`, or the branch has no diff against the base): write a decisions note named `NN-planning.md` from the planning docs instead of the diff: `docs/00-product-brief.md`, `docs/plans/`, `docs/adr/` and the top-level design docs in `docs/` (architecture, roadmap, eval plan, portfolio map). Include the review findings that changed the plan. In section 4 cover EVERY decision: the problem, the options, what was chosen, what was given up, an everyday analogy, a 2-sentence interview answer.
 
 Start the note with exactly this front matter (the push gate looks for the `branch:` line):
 

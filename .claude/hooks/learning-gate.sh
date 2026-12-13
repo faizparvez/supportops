@@ -4,6 +4,22 @@
 # when no note under <NOTES_DIR>/features/ names that branch ("branch: <name>").
 # Exit 2 = block; stderr is shown to Claude. Any other problem = allow (never trap you).
 
+# --- Only act on a real `git push` ---------------------------------------------------
+# Claude Code's `if` filter can't parse complex commands (subshells, loops, $(...)),
+# so it runs the hook for them just in case. Check the actual command ourselves.
+# Claude Code sends the tool call as JSON on stdin; no jq needed.
+if [ ! -t 0 ]; then
+  input=$(cat)
+  cmd=$(printf '%s' "$input" | tr -d '\n' \
+        | grep -o '"command"[[:space:]]*:[[:space:]]*"\([^"\\]\|\\.\)*"' | head -n 1)
+  if [ -n "$cmd" ]; then
+    # git, then any global options (-C <dir>, -c <k=v>, --flag), then the push subcommand
+    push_re='(^|[^[:alnum:]_./-])git([[:space:]]+(-C|-c)[[:space:]]+[^[:space:]]+|[[:space:]]+--?[[:alnum:]-]+(=[^[:space:]]+)?)*[[:space:]]+push([^[:alnum:]_-]|$)'
+    printf '%s' "$cmd" | grep -Eq "$push_re" || exit 0
+  fi
+  # No command field found: fall through and check, so the gate never silently disappears.
+fi
+
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd) || exit 0
 root=$(cd "$here/../.." && pwd) || exit 0
 cd "$root" || exit 0

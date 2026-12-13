@@ -1,3 +1,41 @@
+# --- Python ---
 venv/
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# --- Node / frontend ---
+node_modules/
+frontend/dist/
+*.tsbuildinfo
+npm-debug.log*
+
+# --- Secrets & local config ---
+.env
+.env.*
+!.env.example
+
+# --- Local model cache (fastembed/ONNX downloads; see M0b scripts/download_models.sh) ---
+.models/
+
+# --- Eval run outputs (datasets are committed; caches are not) ---
+eval/cache/
+
+# --- Learning kit (private notes, never committed) ---
 docs/learning/
+
+# --- Editors / OS / tooling ---
 .claude/*.bak
+.claude/settings.local.json
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+# Windows reserved name that stray `> nul` redirects in Git Bash can create
+nul
