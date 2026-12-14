@@ -2,7 +2,7 @@
 name: primer
 description: Teaching primer run BEFORE planning a feature, in a separate subagent so the main session stays small. Explains from scratch the concepts the feature will use and the decisions its plan must make. Use after the spec, before plan mode.
 disable-model-invocation: true
-argument-hint: [feature name, e.g. "document ingestion"]
+argument-hint: '[feature name, e.g. "document ingestion"]'
 context: fork
 agent: general-purpose
 background: false

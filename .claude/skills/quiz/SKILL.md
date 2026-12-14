@@ -2,7 +2,7 @@
 name: quiz
 description: Interview-style drill on this project. Asks one question at a time about a learning note or weak spots, grades answers, and records weak areas. Best run in a fresh session (/clear first) so it does not fill a working session.
 disable-model-invocation: true
-argument-hint: [topic | weak | all]
+argument-hint: '[topic | weak | all]'
 allowed-tools: Read Grep Glob Edit Write
 ---
 

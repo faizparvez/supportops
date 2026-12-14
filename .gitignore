@@ -39,3 +39,4 @@ docs/learning/
 Thumbs.db
 # Windows reserved name that stray `> nul` redirects in Git Bash can create
 nul
+.claude/sdd/tmp/
