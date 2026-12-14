@@ -1,7 +1,7 @@
 ---
 name: learn
 description: Write the permanent learning note for work just finished on this branch, in a separate subagent so the main session stays small. Run at the end of every feature (after implementation and tests, before push), or after a planning/design session.
-argument-hint: [optional topic name; defaults to the current branch]
+argument-hint: '[optional topic name; defaults to the current branch]'
 context: fork
 agent: general-purpose
 background: false

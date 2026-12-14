@@ -60,7 +60,7 @@ M0a done: FastAPI `/health` (DB OK against Neon dev), Alembic baseline, Vite SPA
 ## Working rules
 
 - Plan before coding on any milestone-sized task, and wait for approval.
-- Build in small vertical slices: one feature = tests + docs + commit. The user creates and switches branches.
+- Build in small vertical slices: one feature = tests + docs + commit. Branches are created by /create-spec or by the user; Claude never creates them otherwise.
 - Write tests first for tenant isolation, approvals, and guardrails.
 - Security rules (tenant scoping, approvals) live in code, never only in prompt instructions.
 - Never commit secrets. Use `.env` (gitignored) and keep `.env.example` current.
@@ -116,3 +116,15 @@ venv/Scripts/python -m alembic -c backend/alembic.ini revision -m "<message>"
 - Every implementation plan lists the new concepts it introduces and ends with the task "run /learn". A hook blocks `git push` from a feature branch that changes code without a learning note.
 - Give public functions a short docstring that says WHY they exist.
 <!-- learning-kit:end -->
+
+<!-- sdd-kit:start -->
+## Feature workflow (spec-driven)
+
+Every feature follows: `/create-spec` → review the spec → `/design` → review the design → `/tasks` → `/build` → `/validate` → `/test-feature` → `/code-review-feature` → (`/learn`) → `/ship-feature`. Run `/feature-status` to see where a feature is.
+
+- Feature documents live in `docs/specs/NN-slug/`: `spec.md`, `design.md`, `tasks.md`, `validation.md`, `test-report.md`, `review.md`. They are the source of truth for the feature: build only what they say, and propose changes to them rather than drifting silently.
+- Branches are `feat/NN-slug`. Only `/create-spec` (creates and switches to the branch) and `/ship-feature` (push, PR, merge, delete, switch to main) may change branches, because running them is the user's request. Otherwise never create, switch, merge or push branches unless the user asks in their current message.
+- Never build on `main`.
+- Keep the session small: subagents write reports into the feature folder and reply in a few lines. Never paste spec, design, review or test files into chat; the user reads them in the editor. `/clear` between stages is always safe.
+- Critical or high review findings block `/ship-feature` unless the user explicitly overrides.
+<!-- sdd-kit:end -->
