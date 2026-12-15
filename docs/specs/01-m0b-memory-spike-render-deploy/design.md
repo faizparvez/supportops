@@ -183,6 +183,7 @@ def build_llm_clients() -> tuple[Any, Any]
     # ChatGroq(model="llama-3.3-70b-versatile", api_key=SecretStr("spike-placeholder"))
     # ChatGoogleGenerativeAI(model="gemini-2.5-flash-lite", google_api_key="spike-placeholder")
     # Constructed only; never invoked (Q4). The model ids are labels for construction, not a provider decision.
+    # Built as ChatGroq(model_name=...): `model` is only an alias, which mypy can't see; same value at runtime.
 def embed_once(embedder: Any) -> int          # len(next(iter(embedder.embed([SAMPLE_TEXT])))) == 384
 def rerank_once(reranker: Any) -> list[float] # list(reranker.rerank(RERANK_QUERY, RERANK_DOCS))
 def analyze_once(analyzer: Any) -> int        # len(analyzer.analyze(text=SAMPLE_TEXT, language="en"))

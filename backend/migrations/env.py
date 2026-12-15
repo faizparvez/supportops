@@ -17,7 +17,9 @@ from supportops.eventloop import selector_loop
 config = context.config
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # disable_existing_loggers=False: the default silences every logger that already exists,
+    # which hides app logs (e.g. supportops.*) whenever migrations run in the same process.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 # Set to the models' Base.metadata once models exist (M1) to enable --autogenerate.
 target_metadata = None
