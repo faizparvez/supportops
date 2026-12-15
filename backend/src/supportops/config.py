@@ -1,8 +1,9 @@
 """Application settings, read from environment variables (and `.env` in development)."""
 
 from functools import lru_cache
+from pathlib import Path
 
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -19,6 +20,17 @@ class Settings(BaseSettings):
     # so tests that migrate up/down can never touch the dev database.
     test_database_url: str | None = None
     cors_origins: list[str] = ["http://localhost:5173"]
+
+    # M0b memory spike (docs/specs/01-...): off by default so normal startup never loads models.
+    spike_enabled: bool = False
+    # The MiniLM-L6 cross-encoder is the optional RAM cost (ADR-0010), so it has its own flag.
+    reranker_enabled: bool = True
+    # Where fastembed models live; the image bakes them into /app/.models.
+    models_dir: Path = Path(".models")
+    # Caps onnxruntime threads (ADR-0009); Render free has 0.1 CPU, so production sets 1.
+    onnx_threads: int = Field(default=4, ge=1)
+    # Commit SHA baked in by the image build, so /spike can say which build was measured.
+    git_sha: str | None = None
 
     @field_validator("database_url", "test_database_url", mode="before")
     @classmethod

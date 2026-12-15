@@ -2,12 +2,19 @@
 
 from functools import lru_cache
 
-from sqlalchemy import text
+from sqlalchemy import make_url, text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from supportops.config import get_settings
 
-CONNECT_TIMEOUT_SECONDS = 5
+# 3 s, under /health's 4 s overall bound and Render's 5 s health-check timeout (R25).
+CONNECT_TIMEOUT_SECONDS = 3
+
+
+def to_libpq_url(sqlalchemy_url: str) -> str:
+    """psycopg and LangGraph want `postgresql://`; SQLAlchemy wants `postgresql+psycopg://`."""
+    url = make_url(sqlalchemy_url).set(drivername="postgresql")
+    return url.render_as_string(hide_password=False)
 
 
 @lru_cache

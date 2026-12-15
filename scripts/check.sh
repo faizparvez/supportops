@@ -12,6 +12,7 @@ echo "== backend: ruff lint";   "$PY" -m ruff check .
 echo "== backend: ruff format"; "$PY" -m ruff format --check .
 echo "== backend: mypy";        "$PY" -m mypy
 echo "== backend: pytest";      "$PY" -m pytest
+echo "== backend: wheels";      bash scripts/check_wheels.sh
 
 cd frontend
 echo "== frontend: eslint";     npm run -s lint

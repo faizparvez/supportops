@@ -45,6 +45,10 @@ jobs:
       - name: Install Python 3.13 and locked dependencies
         run: uv sync --locked
 
+      # cp313 wheels must exist for Windows, linux/amd64 (Render) and linux/arm64 (Oracle fallback).
+      - name: Wheel check (3 platforms)
+        run: bash scripts/check_wheels.sh
+
       - name: Lint (ruff)
         run: venv/bin/python -m ruff check .
 
