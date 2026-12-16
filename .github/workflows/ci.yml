@@ -84,7 +84,7 @@ jobs:
       - run: npm run build
 
   image:
-    name: Image (build, checks, 512m smoke, GHCR on main)
+    name: Image (build, checks, 2g + 512m smokes, GHCR on main)
     runs-on: ubuntu-latest
     # packages: write only here (GHCR push on main); the workflow default stays contents: read.
     permissions:

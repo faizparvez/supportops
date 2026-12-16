@@ -83,7 +83,7 @@ The MiB reading is checked against `cgroup_limit_mib` (cgroup v2 `memory.max`) r
 
 ### Deploy pipeline (revised 2026-12-15)
 
-1. On every PR and push, the CI `image` job builds the `linux/amd64` image with Buildx and smoke-tests it under `--memory 512m --memory-swap 512m` (no swap), reranker on and off (ADR-0022).
+1. On every PR and push, the CI `image` job builds the `linux/amd64` image with Buildx and smoke-tests it with no swap: a 2g gating smoke (reranker on) + 512m report-only smokes (reranker on and off) (ADR-0022).
 2. On `main` only, it pushes the tested image to GHCR as `ghcr.io/<owner>/supportops:<sha>`.
 3. When `backend`, `frontend` and `image` have all passed, the `deploy` job retags that same manifest as `:latest` (`docker buildx imagetools create`, no rebuild) and calls Render's deploy hook with `imgURL` set to the SHA tag (secret `RENDER_DEPLOY_HOOK_URL`).
 4. Render pulls the public GHCR package (`render.yaml`, image runtime, `plan: free`, `healthCheckPath: /health`).

@@ -23,7 +23,7 @@ Use **GitHub Actions**:
   - integration and **isolation** tests against a `pgvector/pgvector:pg17` service container
   - the deterministic eval smoke run (ADR-0020)
   - frontend lint, types and Vitest
-  - a `linux/amd64` image build and container smoke test (512 MiB cap, no swap, reranker on and off); `arm64` added with an Oracle switch (ADR-0023)
+  - a `linux/amd64` image build and container smoke tests, no swap: a 2g gating smoke (reranker on) + 512m report-only smokes (reranker on and off); `arm64` added with an Oracle switch (ADR-0023)
 - **Manual or nightly:** the full LLM-judged eval, using repository secrets for LLM keys.
 - uv dependency caching keeps runs fast.
 
