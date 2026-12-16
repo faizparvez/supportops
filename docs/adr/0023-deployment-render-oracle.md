@@ -100,7 +100,17 @@ So the deployed image is byte-identical to the one smoke-tested under the memory
 | CI 512m, reranker **off** | 251.5 (after imports) | | | 477.1 (after models) | skipped | | | skipped | | | 493.2 (steady 493.2) | 420.4 | 96.3% | no |
 | CI 2g, reranker **on** | 251.4 | 251.4 | 305.8 | 476.1 | 574.4 | 576.0 | 577.7 | 578.1 | 588.6 | 592.0 | 592.0 | see run summary | 115.6% | no |
 
-The reranker-off row comes from the report's fields (`rss_after_imports_mib`, `rss_after_models_mib`, steady and peak), because a passing run doesn't print its step log lines. The 2g steady and cgroup values are in that run's job summary. The uncompressed image size wasn't recorded in this run, because the size step was skipped after the smoke failure. It is recorded from the next run, and the compressed size from the first `main` run.
+The reranker-off row comes from the report's fields (`rss_after_imports_mib`, `rss_after_models_mib`, steady and peak), because a passing run doesn't print its step log lines. The 2g steady and cgroup values are in that run's job summary. The uncompressed image size wasn't recorded in this run, because the size step was skipped after the smoke failure. It comes from the next run, below; the compressed size comes from the first `main` run (T25).
+
+**CI, run 49881003901, commit `4b6deb9`, 2026-12-17** (green: the 2g gate passed and the 512m smokes are report-only). The same settings as above, and the values are the `/spike` report's fields:
+
+| Run | After imports | After models | Steady RSS | Peak RSS | cgroup peak | % of 512 | `app_init_seconds` | OOM kill |
+|---|---|---|---|---|---|---|---|---|
+| CI 2g, reranker **on** (gate) | 251.8 | 572.3 | 588.2 | 588.2 | 515.0 | 114.9% | 2.5 | no |
+| CI 512m, reranker **on** (report only) | | | | | | | | **yes**, before `/health` |
+| CI 512m, reranker **off** (report only) | 251.3 | 476.8 | 493.1 | 493.1 | 420.1 | 96.3% | 2.41 | no |
+
+Image size, uncompressed (`docker image inspect` `.Size`): **356.1 MiB**. The runner's `app_init_seconds` is on a multi-core machine; Render's 0.1 CPU will be slower (T25).
 
 What the numbers show:
 
