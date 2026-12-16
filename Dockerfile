@@ -1,0 +1,64 @@
+# SupportOps API image (linux/amd64). Built and smoke-tested in CI (image job); never built locally.
+#
+# Two stages: the builder installs the locked dependencies and downloads the models; the runtime
+# stage copies only the venv and the models, so uv, caches and build files stay out of the image.
+# Layer order is chosen for the cache: dependencies, then models, then source. Editing the app code
+# reruns only the last builder step, never the model download.
+
+# ---------- builder ----------
+FROM python:3.13-slim-bookworm AS builder
+
+# Pinned uv binary (same minor as local dev) instead of `pip install uv`.
+COPY --from=ghcr.io/astral-sh/uv:0.11.21 /uv /uvx /bin/
+
+# Compile .pyc now (faster startup), copy instead of hard-linking out of the uv cache, never
+# download a different Python (use the base image's), and put the venv at a fixed path.
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PYTHON_DOWNLOADS=0 \
+    UV_PROJECT_ENVIRONMENT=/app/venv
+
+WORKDIR /app
+
+# 1. Dependencies only (uv_build reads README.md because pyproject's `readme` names it).
+#    --no-default-groups drops the dev group; --no-install-project skips our own package for now.
+COPY pyproject.toml uv.lock README.md ./
+RUN uv sync --locked --no-default-groups --no-install-project --no-editable
+
+# 2. Models baked into the image, so the container never downloads at startup (HF_HUB_OFFLINE=1).
+#    This layer depends only on the lockfile and the script, not on the app source.
+COPY scripts/download_models.sh scripts/download_models.sh
+RUN MODELS_DIR=/app/.models PYTHON=/app/venv/bin/python bash scripts/download_models.sh
+
+# 3. The app itself, installed as a normal (non-editable) package into the venv.
+COPY backend/src backend/src
+RUN uv sync --locked --no-default-groups --no-editable
+
+# ---------- runtime ----------
+# Same base image as the builder, so the venv's interpreter path (/usr/local/bin/python3.13) exists.
+FROM python:3.13-slim-bookworm
+
+# Stated again: a stage does not inherit WORKDIR from another stage.
+WORKDIR /app
+
+# Fixed non-root UID, so the CI check `id -u` != 0 is stable.
+RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin app
+
+COPY --from=builder --chown=app:app /app/venv /app/venv
+COPY --from=builder --chown=app:app /app/.models /app/.models
+
+# Declared last: a new commit SHA only changes the layers below, not the cached ones above.
+ARG GIT_SHA
+ENV PATH=/app/venv/bin:$PATH \
+    MODELS_DIR=/app/.models \
+    HF_HUB_OFFLINE=1 \
+    GIT_SHA=$GIT_SHA \
+    PORT=10000 \
+    PYTHONUNBUFFERED=1
+
+USER app
+EXPOSE 10000
+
+# CMD, not ENTRYPOINT, so `docker run <image> id -u` runs `id` (CI check).
+# `exec` makes uvicorn PID 1, so it receives SIGTERM directly. One worker: 512 MB is the budget.
+CMD ["sh", "-c", "exec uvicorn supportops.main:app --host 0.0.0.0 --port \"$PORT\" --workers 1"]

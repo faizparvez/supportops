@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# Smoke-test the API image under a hard memory cap (CI only; needs docker, curl and jq).
+#
+# Starts the container with the spike on, waits for /health with "db":"ok", checks every /spike
+# step status and memory field with jq, appends the RSS row to the job summary, then stops the
+# container and fails if the kernel OOM-killed it.
+#
+# --memory-swap equal to --memory means no swap: without it Docker allows as much swap again as
+# the memory limit, which would hide an OOM that Render's 512 MB instance would hit.
+#
+# Usage: bash scripts/smoke_container.sh <image> <true|false>
+#   $2            RERANKER_ENABLED for this run
+#   MEMORY_LIMIT  docker --memory value (default: 512m)
+#   DATABASE_URL  DSN of the CI Postgres service (required; reached via --network host)
+# Exit: non-zero on any failed check.
+set -euo pipefail
+
+if [[ $# -ne 2 || ( "$2" != "true" && "$2" != "false" ) ]]; then
+  echo "usage: bash scripts/smoke_container.sh <image> <true|false>" >&2
+  exit 2
+fi
+
+IMAGE="$1"
+RERANKER="$2"
+MEMORY_LIMIT="${MEMORY_LIMIT:-512m}"
+: "${DATABASE_URL:?DATABASE_URL must be set (the CI Postgres service)}"
+PORT=8080
+BASE_URL="http://localhost:$PORT"
+WAIT_SECONDS=180
+NAME="supportops-smoke-reranker-$RERANKER"
+
+ok=0
+# On any exit: print the logs if a check failed, then remove the container.
+cleanup() {
+  if [[ "$ok" != "1" ]]; then
+    echo "---- container logs ($NAME) ----"
+    docker logs "$NAME" 2>&1 || true
+  fi
+  docker rm -f "$NAME" > /dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+fail() {
+  echo "FAIL: $*" >&2
+  exit 1
+}
+
+echo "== smoke: $IMAGE, RERANKER_ENABLED=$RERANKER, memory=$MEMORY_LIMIT"
+docker run -d --name "$NAME" --network host \
+  --memory "$MEMORY_LIMIT" --memory-swap "$MEMORY_LIMIT" \
+  -e PORT="$PORT" \
+  -e SPIKE_ENABLED=true \
+  -e RERANKER_ENABLED="$RERANKER" \
+  -e HF_HUB_OFFLINE=1 \
+  -e DATABASE_URL="$DATABASE_URL" \
+  "$IMAGE" > /dev/null
+
+# Wait for /health 200 with "db":"ok". Fail early if the container stops (OOM kill or crash).
+deadline=$((SECONDS + WAIT_SECONDS))
+while true; do
+  if [[ "$(docker inspect -f '{{.State.Running}}' "$NAME")" != "true" ]]; then
+    echo "OOMKilled=$(docker inspect -f '{{.State.OOMKilled}}' "$NAME")"
+    fail "container stopped before /health answered"
+  fi
+  health="$(curl -s --max-time 5 "$BASE_URL/health" || true)"
+  if [[ "$health" == *'"db":"ok"'* ]]; then
+    break
+  fi
+  if ((SECONDS >= deadline)); then
+    fail "/health not ok with db ok after ${WAIT_SECONDS}s (last body: ${health:-none})"
+  fi
+  sleep 2
+done
+echo "health: $health"
+
+spike="$(curl -sf --max-time 10 "$BASE_URL/spike")" || fail "GET /spike did not return 200"
+
+# jq -e exits non-zero when the expression is false or null.
+check() {
+  local description="$1" expression="$2"
+  if jq -e --arg reranker "$RERANKER" "$expression" <<<"$spike" > /dev/null; then
+    echo "ok: $description"
+  else
+    fail "$description"
+  fi
+}
+
+expected_rerank='if $reranker == "true" then "ok" else "skipped" end'
+
+check "every init and workload status is ok or skipped" \
+  '[.init[], .steps[]] | all(.status == "ok" or .status == "skipped")'
+check "steps not tied to the reranker are ok (db included)" \
+  '[.init.imports, .init.graph, .init.presidio, .init.embedder, .init.llm_clients,
+    .steps.embed, .steps.presidio_analyze, .steps.db] | all(.status == "ok")'
+check "reranker init and rerank step match RERANKER_ENABLED=$RERANKER" \
+  "(.init.reranker.status == ($expected_rerank)) and (.steps.rerank.status == ($expected_rerank))"
+check "reranker_enabled matches the flag" \
+  '.reranker_enabled == ($reranker == "true")'
+check "every ok workload step has a numeric duration_ms" \
+  '[.steps[] | select(.status == "ok") | .duration_ms | type == "number"] | all'
+check "rss_* and app_init_seconds are numbers" \
+  '[.rss_after_imports_mib, .rss_after_models_mib, .rss_steady_mib, .rss_peak_mib,
+    .app_init_seconds] | all(type == "number")'
+check "cgroup_* are numbers or null" \
+  '[.cgroup_current_mib, .cgroup_peak_mib, .cgroup_limit_mib]
+    | all(type == "number" or type == "null")'
+
+# One RSS row for the job summary (header only once per summary).
+threads="$(jq -r '.onnx_threads' <<<"$spike")"
+if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]] && ! grep -q '^| label | reranker' "$GITHUB_STEP_SUMMARY" 2> /dev/null; then
+  row="$(bash scripts/measure_rss.sh "$BASE_URL" "ci (onnx_threads=$threads)" --header)"
+else
+  row="$(bash scripts/measure_rss.sh "$BASE_URL" "ci (onnx_threads=$threads)")"
+fi
+echo "$row"
+if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+  echo "$row" >> "$GITHUB_STEP_SUMMARY"
+fi
+
+docker stop "$NAME" > /dev/null
+oom="$(docker inspect -f '{{.State.OOMKilled}}' "$NAME")"
+echo "OOMKilled=$oom"
+[[ "$oom" == "false" ]] || fail "container was OOM-killed"
+
+ok=1
+echo "== smoke passed (RERANKER_ENABLED=$RERANKER)"

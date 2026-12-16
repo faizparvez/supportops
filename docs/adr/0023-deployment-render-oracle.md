@@ -5,6 +5,7 @@
 - **Revised:** 2026-11-28 (verification review: Render's 512 MB marked unconfirmed; it becomes a pre-milestone check)
 - **Revised:** 2026-11-28 (plan 02: image is `linux/amd64` only for now and is built in GitHub Actions or on Render, never locally; `arm64` is added only if we switch to Oracle. The memory spike, milestone M0b, loads the real dependency set with the reranker on and off.)
 - **Revised:** 2026-12-13 (M0a: `GET /health` always returns 200 and reports the database in a separate `db` field. See "Health check contract" below.)
+- **Revised:** 2026-12-15 (M0b: free-instance limits confirmed in the Render dashboard; the trigger is defined as peak RSS against 460.8 MiB; the deploy pipeline is GHCR plus a deploy hook; health timeouts tightened to 3 s connect / 4 s overall.)
 
 ## Context
 
@@ -21,7 +22,7 @@ The backend loads two small ONNX models and a spaCy model, which makes memory th
 
 1. **Render free web service.**
    - Docker deploy, no card.
-   - **512 MB RAM according to third-party reports, unconfirmed.** Must be checked on Render's own pricing page or dashboard before the memory test.
+   - **512 MB RAM and 0.1 CPU, confirmed** (source: Render dashboard, instance type, checked 2026-12-15). See "Confirmed limits" below.
    - Sleeps after 15 minutes idle with about a minute to wake, and 750 instance-hours a month (also third-party figures).
    - No persistent disk, which is fine because all state is in Neon.
 2. **Oracle Cloud Always Free ARM VM.**
@@ -39,10 +40,11 @@ Also evaluated and not chosen:
 
 - **Primary:** Render free web service running the FastAPI backend. The job worker runs in-process (ADR-0006).
 - **Fallback:** the Oracle Always Free ARM VM.
-- **Before the first milestone,** confirm Render's actual free-instance RAM on Render's own pricing page or dashboard.
-- **The switch trigger,** measured in milestone M0b (memory spike): resident memory above ~90% of the confirmed limit (≈450 MB if the limit is 512 MB) with the reranker on, or any out-of-memory kill.
+- **Confirmed limits:** see the section below (checked 2026-12-15, before M0b).
+- **The switch trigger,** measured in milestone M0b (memory spike): **peak RSS** (`VmHWM`, the process high-water mark) **with the reranker on** above 90% of the limit, i.e. 512 MiB × 0.90 = **460.8 MiB**, or any out-of-memory kill. Peak, not steady, because an OOM kill happens at the peak. Steady RSS and the cgroup values are reported but don't decide.
 - **The spike loads the real dependency set:** LangGraph + LangChain (with the Postgres checkpointer), Presidio + spaCy `en_core_web_sm`, the fastembed embedder (bge-small) and reranker (MiniLM-L6), and SQLAlchemy + psycopg with a live Neon connection. It runs one embed, one rerank, one Presidio analysis and one DB round trip, and records peak and steady RSS **with the reranker on and off**, plus cold-start time.
-- **Image:** one Dockerfile with models baked in, built for **`linux/amd64` only for now**. It is built in **GitHub Actions (pushed to GHCR) or by Render's builder, never on the laptop**, because Docker Desktop is too heavy for 16 GB. If the trigger fires and we switch to Oracle, a `linux/arm64` build is added then. Hosts can still be switched without code changes.
+- **Image:** one Dockerfile with models baked in, built for **`linux/amd64` only for now**. It is built in **GitHub Actions, never on the laptop**, because Docker Desktop is too heavy for 16 GB. If the trigger fires and we switch to Oracle, a `linux/arm64` build is added then. Hosts can still be switched without code changes.
+- **Deploy pipeline (M0b):** see "Deploy pipeline" below. Render runs the exact image CI tested; it never builds.
 - **Everything else:**
   - SPA on **Cloudflare Pages**
   - database on **Neon** (ADR-0004)
@@ -62,10 +64,36 @@ Why the database doesn't decide the status code:
 
 - **Render restarts on failed health checks.** If `/health` returned 503 whenever the database was unreachable, a database problem would make Render restart an API process that is working fine. Restarting can't fix a database outage. It only adds a cold start on top.
 - **Neon wakes up slowly.** Neon suspends the compute after 5 minutes idle (ADR-0004). The first query after that waits for it to wake. A health probe that lands during a wake-up shouldn't count as the API being down.
-- **The probe must always answer.** The DB ping is bounded by libpq `connect_timeout=5` and `asyncio.timeout(6)`. Without them, an unreachable database hung the endpoint indefinitely on Windows, which would also have looked like a dead process to Render.
+- **The probe must always answer, within Render's 5 s check.** The DB ping is bounded by libpq `connect_timeout=3` (3 s connect, `CONNECT_TIMEOUT_SECONDS` in `db/engine.py`) and `asyncio.timeout(4)` (4 s overall, `PING_TIMEOUT_SECONDS` in `api/health.py`). M0a used 5 s / 6 s, which could exceed Render's 5 s health-check timeout while Neon wakes; M0b tightened them (revised 2026-12-15, tested by `test_health_answers_within_5s_when_db_hangs`). Without any bound, an unreachable database hung the endpoint indefinitely on Windows, which would also have looked like a dead process to Render.
 - **Callers still see the DB state.** The SPA's wake-up banner and CI read the `db` field. Error details are logged on the server, never returned in the response.
 
 Tradeoff: an instance with a permanently broken `DATABASE_URL` stays "healthy" to Render. That's acceptable for a single-instance demo; the `db` field and the logs show it. If we ever need traffic routing by DB state, add a separate readiness path rather than changing `/health`.
+
+### Confirmed limits (revised 2026-12-15)
+
+| Limit | Value | Source | Checked |
+|---|---|---|---|
+| Free instance RAM | 512 MB, read as **512 MiB** (matches Docker's `--memory 512m`) | Render dashboard, instance type (New Web Service → Existing Image → Compute) | 2026-12-15 |
+| Free instance CPU | 0.1 | Render dashboard, instance type | 2026-12-15 |
+| Image-backed services on free | allowed | Render dashboard | 2026-12-15 |
+| Trigger threshold | 90% × 512 MiB = **460.8 MiB** peak RSS, reranker on | this ADR | 2026-12-15 |
+
+The MiB reading is checked against `cgroup_limit_mib` (cgroup v2 `memory.max`) read inside the Render container by the spike; any difference is noted under "Measurements (M0b)".
+
+### Deploy pipeline (revised 2026-12-15)
+
+1. On every PR and push, the CI `image` job builds the `linux/amd64` image with Buildx and smoke-tests it under `--memory 512m --memory-swap 512m` (no swap), reranker on and off (ADR-0022).
+2. On `main` only, it pushes the tested image to GHCR as `ghcr.io/<owner>/supportops:<sha>`.
+3. When `backend`, `frontend` and `image` have all passed, the `deploy` job retags that same manifest as `:latest` (`docker buildx imagetools create`, no rebuild) and calls Render's deploy hook with `imgURL` set to the SHA tag (secret `RENDER_DEPLOY_HOOK_URL`).
+4. Render pulls the public GHCR package (`render.yaml`, image runtime, `plan: free`, `healthCheckPath: /health`).
+
+So the deployed image is byte-identical to the one smoke-tested under the memory cap. **Fallback** (if free stops allowing image-backed services): `runtime: docker` with `dockerfilePath: ./Dockerfile` in `render.yaml`, drop the GHCR push and the `deploy` job, and Render builds from the Dockerfile instead.
+
+### Measurements (M0b)
+
+Filled in after the first Render deploy (post-merge; spec 01, task T25): four RSS rows (Render and CI, reranker on and off) each with its `ONNX_THREADS`, cold-start median/min/max (taken with `SPIKE_ENABLED=true`, so they include model loading), Render `app_init_seconds` (paid on every cold start while the spike is on), compressed and uncompressed image sizes, date, SHA, each flag toggle, and the decision.
+
+_Pending._
 
 ## Consequences and tradeoffs
 

@@ -115,4 +115,25 @@ The URL comes from `DATABASE_URL`, never from `alembic.ini`.
 
 ## CI
 
-`.github/workflows/ci.yml` runs on every push to `main` and on every pull request. Backend: `uv sync --locked`, ruff, mypy, pytest with Postgres. Frontend: `npm ci`, eslint, tsc, vitest, build.
+`.github/workflows/ci.yml` runs on every push to `main` and on every pull request. Backend: `uv sync --locked`, ruff, mypy, pytest with Postgres. Frontend: `npm ci`, eslint, tsc, vitest, build. Image: builds the `linux/amd64` Docker image and smoke-tests it under a 512 MiB memory cap (see "Deploy").
+
+## Deploy
+
+The API runs on Render's free plan as a Docker image (ADR-0023). Render never builds: it runs the exact image CI tested.
+
+1. **Every PR and push:** the `image` job in `ci.yml` builds the `linux/amd64` image (deps from `uv.lock`, models baked in, non-root user) and runs `scripts/smoke_container.sh` twice under `--memory 512m` (reranker on, then off). The memory rows and image size appear in the job summary.
+2. **Push to `main`:** the image is pushed to GHCR as `ghcr.io/<owner>/supportops:<sha>`. When every job is green, the `deploy` job retags it as `:latest` and calls the Render deploy hook (secret `RENDER_DEPLOY_HOOK_URL`) with that SHA tag.
+3. **Render** runs the service from `render.yaml` (Blueprint). Secrets and flags (`DATABASE_URL`, `SPIKE_ENABLED`, `RERANKER_ENABLED`) are set in the Render dashboard, never in the repo.
+
+One-time setup after the first `main` run: in GitHub → Packages, set the `supportops` package to **public** (GHCR packages start private and Render pulls without credentials). Then create the service from the Blueprint, set the env vars, and save its deploy hook URL as the `RENDER_DEPLOY_HOOK_URL` Actions secret.
+
+Scripts (Git Bash, from the repo root):
+
+```bash
+bash scripts/check_wheels.sh                       # cp313 wheels resolve for Windows, linux/amd64, linux/arm64
+bash scripts/download_models.sh                    # fastembed models into .models/ (MODELS_DIR); skips ones present
+bash scripts/measure_rss.sh <base-url> [label] [--header]   # one Markdown row of /spike memory, PASS/FAIL vs 460.8 MiB
+bash scripts/measure_cold_start.sh <base-url>      # seconds until /health answers (run after 16+ idle minutes on Render)
+```
+
+`measure_rss.sh` needs the memory spike on (`SPIKE_ENABLED=true`): locally, start the API with `SPIKE_ENABLED=true` and no `--reload`. On Windows the memory fields print `n/a` (no `/proc`); real numbers come from CI and Render.

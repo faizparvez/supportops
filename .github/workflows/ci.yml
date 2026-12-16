@@ -82,3 +82,148 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+
+  image:
+    name: Image (build, checks, 512m smoke, GHCR on main)
+    runs-on: ubuntu-latest
+    # packages: write only here (GHCR push on main); the workflow default stays contents: read.
+    permissions:
+      contents: read
+      packages: write
+    env:
+      # The smoke container reaches this service via --network host. SQLAlchemy-style URL, like
+      # the app's DATABASE_URL; the spike converts it to libpq form itself.
+      DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/supportops_test
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: supportops_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v3
+
+      # load: true puts the image in the local daemon for the checks and smoke runs below.
+      # The GHA cache keeps the dependency and model layers between runs.
+      - name: Build image (linux/amd64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: supportops:ci
+          build-args: GIT_SHA=${{ github.sha }}
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Check platform is linux/amd64
+        run: |
+          platform="$(docker image inspect -f '{{.Os}}/{{.Architecture}}' supportops:ci)"
+          echo "platform=$platform"
+          [[ "$platform" == "linux/amd64" ]]
+
+      - name: Check the container does not run as root
+        run: |
+          uid="$(docker run --rm supportops:ci id -u)"
+          echo "uid=$uid"
+          [[ "$uid" != "0" ]]
+
+      - name: Check secrets and dev files are not in the image
+        run: docker run --rm supportops:ci sh -c 'test ! -e .env && test ! -d venv && test ! -d frontend'
+
+      - name: Smoke under 512m, reranker on
+        run: MEMORY_LIMIT=512m bash scripts/smoke_container.sh supportops:ci true
+
+      - name: Smoke under 512m, reranker off
+        run: MEMORY_LIMIT=512m bash scripts/smoke_container.sh supportops:ci false
+
+      - name: Image size (uncompressed) to summary
+        run: |
+          bytes="$(docker image inspect -f '{{.Size}}' supportops:ci)"
+          mib="$(awk -v b="$bytes" 'BEGIN { printf "%.1f", b / 1048576 }')"
+          echo "uncompressed_mib=$mib"
+          printf '\nImage size, uncompressed: **%s MiB**\n' "$mib" >> "$GITHUB_STEP_SUMMARY"
+
+      # ---- main only: push the tested image under its commit SHA (never :latest here) ----
+      - name: Log in to GHCR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push SHA tag to GHCR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          ref="ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_SHA}"
+          docker tag supportops:ci "$ref"
+          docker push "$ref"
+
+      - name: Image size (compressed) to summary
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          ref="ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_SHA}"
+          raw="$(docker buildx imagetools inspect --raw "$ref")"
+          # The pushed manifest may be an index (list of platforms): follow the linux/amd64 entry.
+          if jq -e '.manifests' <<<"$raw" > /dev/null; then
+            digest="$(jq -r '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64")][0].digest' <<<"$raw")"
+            raw="$(docker buildx imagetools inspect --raw "ghcr.io/${GITHUB_REPOSITORY,,}@${digest}")"
+          fi
+          bytes="$(jq '[.layers[].size] | add' <<<"$raw")"
+          mib="$(awk -v b="$bytes" 'BEGIN { printf "%.1f", b / 1048576 }')"
+          echo "compressed_mib=$mib"
+          printf 'Image size, compressed (GHCR): **%s MiB**\n' "$mib" >> "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    name: Deploy (promote to latest, Render deploy hook)
+    needs: [backend, frontend, image]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # packages: write for the :latest retag.
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Before the secret check on purpose: :latest must exist after the first main run, because
+      # the Blueprint's image.url points at it when the Render service is first created.
+      # imagetools create adds a tag to the existing manifest in the registry (no pull, no
+      # rebuild), so :latest is byte-identical to the SHA image every job above just tested.
+      - name: Promote the SHA image to latest
+        run: |
+          img="ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_SHA}"
+          docker buildx imagetools create --tag "ghcr.io/${GITHUB_REPOSITORY,,}:latest" "$img"
+
+      - name: Call the Render deploy hook with the SHA tag
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
+          if [[ -z "$RENDER_DEPLOY_HOOK_URL" ]]; then
+            echo "RENDER_DEPLOY_HOOK_URL not set"
+            exit 1
+          fi
+          img="ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_SHA}"
+          # Render requires imgURL URL-encoded; all of it but the tag must match the service's image.
+          enc="$(jq -rn --arg v "$img" '$v|@uri')"
+          # -sS without -v and only the HTTP code printed, so the hook URL never reaches the log.
+          code="$(curl -sS -o /dev/null -w '%{http_code}' -X POST "${RENDER_DEPLOY_HOOK_URL}&imgURL=${enc}")"
+          echo "deploy hook HTTP $code"
+          [[ "$code" =~ ^2[0-9][0-9]$ ]]

@@ -59,5 +59,5 @@
 | Observability / tracing | Debugging the graph | M3, M7 | `observability/langfuse.py` | "Langfuse for developer traces; the dashboard reads our own tables." |
 | Cost, latency, quality dashboard | Brief flow 6 | M7 | `api/admin_dashboard.py`, `frontend/src/admin/` | "Tokens × price from `llm_calls`; citation-pass and I-don't-know rates from `answer_checks`." |
 | Background jobs (SKIP LOCKED, leases) | Reliable ingestion without Redis | M2 | `jobs/worker.py` | "Claim with SKIP LOCKED, heartbeat the lease, reaper re-queues, completion is fenced." |
-| CPU model serving + memory budgeting | Fits a free host | M0b | `Dockerfile`, `docs/adr/0023-…` (measurements) | "I measured RSS with the reranker on and off before choosing the host." |
-| Containerised deploy | Free public demo | M0b, M9 | `Dockerfile`, `.github/workflows/deploy.yml` | "Image built in CI, models baked in, host chosen by a measured trigger." |
+| CPU model serving + memory budgeting | Fits a free host | M0b | `backend/src/supportops/spike/`, `scripts/measure_rss.sh`, `docs/adr/0023-deployment-render-oracle.md` (measurements) | "I measured RSS with the reranker on and off before choosing the host." |
+| Containerised deploy | Free public demo | M0b, M9 | `Dockerfile`, `.github/workflows/ci.yml` (`image`, `deploy` jobs), `render.yaml` | "Image built in CI, models baked in, host chosen by a measured trigger." |

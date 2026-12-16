@@ -1,0 +1,25 @@
+# Render Blueprint for the SupportOps API (ADR-0023).
+# The service runs the image CI built and smoke-tested; the CI deploy job calls the deploy hook
+# with the exact SHA tag. `latest` is only the default for (re)creating the service.
+# Secrets and the measurement flags are `sync: false`: set in the Render dashboard, never here.
+services:
+  - type: web
+    name: supportops-api
+    runtime: image
+    image:
+      url: ghcr.io/faizparvez/supportops:latest # public package: no creds block
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: DATABASE_URL # Neon prod branch
+        sync: false
+      - key: CORS_ORIGINS
+        value: '["http://localhost:5173"]' # the real SPA origin arrives in M9
+      - key: SPIKE_ENABLED # toggled in the dashboard while measuring
+        sync: false
+      - key: RERANKER_ENABLED
+        sync: false
+      - key: ONNX_THREADS
+        value: "1" # Render free has 0.1 CPU: more threads only contend
