@@ -288,6 +288,12 @@ Example `/spike` body (values illustrative):
     - `docker run --rm supportops:ci id -u` is not `0`
     - `docker run --rm supportops:ci sh -c 'test ! -e .env && test ! -d venv && test ! -d frontend'`
   - `MEMORY_LIMIT=512m bash scripts/smoke_container.sh supportops:ci true`, then the same with `false`.
+  - **Deviation (2026-12-16, after CI run 49857190278 OOM-killed the reranker-on smoke about 6 s after start, before `/health`):**
+    - Both smoke runs pass `ONNX_THREADS=1` (the `render.yaml` value; `smoke_container.sh` defaults to 1), so CI measures the production thread count.
+    - The reranker-off smoke runs with `if: ${{ !cancelled() }}`, so it still runs when the reranker-on smoke fails. A run that dies before `/health` writes a row ending in `OOM-killed before /health` instead of numbers, so the summary always has both rows. The job still fails.
+    - A report-only diagnostic step (`continue-on-error: true`, also `!cancelled()`) runs the image once with `--memory 2g`, reranker on and `ONNX_THREADS=1`, and writes the `/spike` memory fields to the summary. It shows how far over 512 MiB the full set goes. It never decides PASS/FAIL.
+    - The spike runner logs one INFO line per step (`Spike step <name> <status>: rss=… peak=…`), so a killed container's log shows the last step reached.
+    - Diagnosis only: memory optimisation stays out of scope (spec).
   - The uncompressed size (`docker image inspect -f '{{.Size}}'`, in MiB) goes to the job summary.
   - **Only on `push` to `main`:**
     - `docker/login-action@v3` to `ghcr.io` with `GITHUB_TOKEN`

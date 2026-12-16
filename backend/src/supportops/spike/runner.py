@@ -42,10 +42,39 @@ async def run_step(name: str, fn: Callable[[], Any]) -> tuple[StepResult, Any]:
         # The full message and traceback stay in the server log; the report gets the class name
         # only, because a message can carry a DSN or a key (R11).
         logger.exception("Spike step %s failed", name)
+        _log_memory(name, "error")
         return StepResult(
             status="error", duration_ms=_ms_since(started), error=type(exc).__name__
         ), None
+    _log_memory(name, "ok")
     return StepResult(status="ok", duration_ms=_ms_since(started), error=None), result
+
+
+def _log_memory(name: str, status: str) -> None:
+    """Log RSS after a step, so an OOM kill (no report, no /health) still shows the last step
+    reached in the container log."""
+    logger.info(
+        "Spike step %s %s: rss=%s MiB peak=%s MiB",
+        name,
+        status,
+        memory.rss_mib(),
+        memory.peak_rss_mib(),
+    )
+
+
+def _ensure_log_output() -> None:
+    """Make the per-step INFO lines visible under uvicorn.
+
+    uvicorn configures only its own loggers, so app loggers fall through to Python's last-resort
+    handler, which shows WARNING and above only. Scoped to this module's logger, and adds no
+    handler if one is already configured (pytest's caplog, or a later app-wide logging setup).
+    """
+    if logger.level == logging.NOTSET:
+        logger.setLevel(logging.INFO)
+    if not logger.handlers and not logging.getLogger().handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(levelname)s:     %(name)s: %(message)s"))
+        logger.addHandler(handler)
 
 
 def _ms_since(started: float) -> float:
@@ -61,6 +90,7 @@ def _built(init: StepResult, obj: Any, name: str) -> Any:
 
 async def run_spike(settings: Settings, started_at: float) -> SpikeReport:
     """Build the real dependency set once, run each operation once, snapshot memory (R6-R8)."""
+    _ensure_log_output()
     models_dir, threads = settings.models_dir, settings.onnx_threads
     init: dict[str, StepResult] = {}
     workload: dict[str, StepResult] = {}

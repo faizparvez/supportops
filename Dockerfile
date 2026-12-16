@@ -45,7 +45,10 @@ FROM python:3.13-slim-bookworm
 WORKDIR /app
 
 # Fixed non-root UID, so the CI check `id -u` != 0 is stable.
-RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin app
+# With a home directory (/home/app, outside /app): libraries that cache per user need a writable
+# place. Presidio's email recognizer uses tldextract, which caches the public suffix list in
+# TLDEXTRACT_CACHE (set below); without it, it warns "unable to cache" on every start.
+RUN useradd --uid 10001 --create-home --home-dir /home/app --shell /usr/sbin/nologin app
 
 COPY --from=builder --chown=app:app /opt/venv /opt/venv
 COPY --from=builder --chown=app:app /app/.models /app/.models
@@ -57,7 +60,13 @@ ENV PATH=/opt/venv/bin:$PATH \
     HF_HUB_OFFLINE=1 \
     GIT_SHA=$GIT_SHA \
     PORT=10000 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    HOME=/home/app \
+    TLDEXTRACT_CACHE=/home/app/.cache/python-tldextract
+
+# Empty = no network fetch of the public suffix list at startup (faster cold start); tldextract
+# uses the snapshot bundled with the package instead.
+ENV TLDEXTRACT_PUBLIC_SUFFIX_LIST_URLS=""
 
 USER app
 EXPOSE 10000

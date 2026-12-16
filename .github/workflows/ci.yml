@@ -151,11 +151,43 @@ jobs:
             exit "$found"
           '
 
+      # ONNX_THREADS=1 matches render.yaml (Render free has 0.1 CPU).
       - name: Smoke under 512m, reranker on
-        run: MEMORY_LIMIT=512m bash scripts/smoke_container.sh supportops:ci true
+        run: MEMORY_LIMIT=512m ONNX_THREADS=1 bash scripts/smoke_container.sh supportops:ci true
 
+      # !cancelled(): still runs if the reranker-on smoke failed, so both summary rows exist.
+      # The job stays failed either way.
       - name: Smoke under 512m, reranker off
-        run: MEMORY_LIMIT=512m bash scripts/smoke_container.sh supportops:ci false
+        if: ${{ !cancelled() }}
+        run: MEMORY_LIMIT=512m ONNX_THREADS=1 bash scripts/smoke_container.sh supportops:ci false
+
+      # Report only: with room to spare (2g), how much does the full spike actually use?
+      # Shows how far over 512 MiB a failing run is. Never fails the job (continue-on-error).
+      - name: Diagnostic, reranker on under 2g (report only)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          name=supportops-diag
+          trap 'docker logs "$name" 2>&1 | grep -E "Spike step|ERROR|Traceback" || true; docker rm -f "$name" > /dev/null 2>&1 || true' EXIT
+          docker run -d --name "$name" --network host --memory 2g --memory-swap 2g \
+            -e PORT=8080 -e SPIKE_ENABLED=true -e RERANKER_ENABLED=true -e ONNX_THREADS=1 \
+            -e HF_HUB_OFFLINE=1 -e DATABASE_URL="$DATABASE_URL" supportops:ci > /dev/null
+          for _ in $(seq 1 90); do
+            curl -sf --max-time 5 http://localhost:8080/health > /dev/null && break
+            [[ "$(docker inspect -f '{{.State.Running}}' "$name")" == "true" ]] || break
+            sleep 2
+          done
+          spike="$(curl -sf --max-time 10 http://localhost:8080/spike)"
+          {
+            echo ""
+            echo "Diagnostic run, reranker on, ONNX_THREADS=1, **--memory 2g** (report only):"
+            echo ""
+            echo '```json'
+            jq '{reranker_enabled, onnx_threads, app_init_seconds, rss_after_imports_mib,
+                 rss_after_models_mib, rss_steady_mib, rss_peak_mib, cgroup_current_mib,
+                 cgroup_peak_mib, cgroup_limit_mib}' <<<"$spike"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Image size (uncompressed) to summary
         run: |

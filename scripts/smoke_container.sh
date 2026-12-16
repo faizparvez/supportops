@@ -11,6 +11,7 @@
 # Usage: bash scripts/smoke_container.sh <image> <true|false>
 #   $2            RERANKER_ENABLED for this run
 #   MEMORY_LIMIT  docker --memory value (default: 512m)
+#   ONNX_THREADS  onnxruntime threads (default: 1, the render.yaml production value)
 #   DATABASE_URL  DSN of the CI Postgres service (required; reached via --network host)
 # Exit: non-zero on any failed check.
 set -euo pipefail
@@ -23,6 +24,7 @@ fi
 IMAGE="$1"
 RERANKER="$2"
 MEMORY_LIMIT="${MEMORY_LIMIT:-512m}"
+ONNX_THREADS="${ONNX_THREADS:-1}"
 : "${DATABASE_URL:?DATABASE_URL must be set (the CI Postgres service)}"
 PORT=8080
 BASE_URL="http://localhost:$PORT"
@@ -45,12 +47,25 @@ fail() {
   exit 1
 }
 
-echo "== smoke: $IMAGE, RERANKER_ENABLED=$RERANKER, memory=$MEMORY_LIMIT"
+# summary_row <row>: append a row to the job summary, with the table header if it's the first.
+summary_row() {
+  [[ -n "${GITHUB_STEP_SUMMARY:-}" ]] || return 0
+  if ! grep -q '^| label | reranker' "$GITHUB_STEP_SUMMARY" 2> /dev/null; then
+    echo "| label | reranker | after_imports | after_models | steady | peak | cgroup_peak | steady_% | peak_% | verdict |" >> "$GITHUB_STEP_SUMMARY"
+    echo "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |" >> "$GITHUB_STEP_SUMMARY"
+  fi
+  echo "$1" >> "$GITHUB_STEP_SUMMARY"
+}
+
+LABEL="ci (onnx_threads=$ONNX_THREADS)"
+
+echo "== smoke: $IMAGE, RERANKER_ENABLED=$RERANKER, ONNX_THREADS=$ONNX_THREADS, memory=$MEMORY_LIMIT"
 docker run -d --name "$NAME" --network host \
   --memory "$MEMORY_LIMIT" --memory-swap "$MEMORY_LIMIT" \
   -e PORT="$PORT" \
   -e SPIKE_ENABLED=true \
   -e RERANKER_ENABLED="$RERANKER" \
+  -e ONNX_THREADS="$ONNX_THREADS" \
   -e HF_HUB_OFFLINE=1 \
   -e DATABASE_URL="$DATABASE_URL" \
   "$IMAGE" > /dev/null
@@ -59,7 +74,12 @@ docker run -d --name "$NAME" --network host \
 deadline=$((SECONDS + WAIT_SECONDS))
 while true; do
   if [[ "$(docker inspect -f '{{.State.Running}}' "$NAME")" != "true" ]]; then
-    echo "OOMKilled=$(docker inspect -f '{{.State.OOMKilled}}' "$NAME")"
+    oom="$(docker inspect -f '{{.State.OOMKilled}}' "$NAME")"
+    echo "OOMKilled=$oom"
+    # No /spike report exists, so the row records how it ended; the step log lines show how far
+    # it got (printed with the container logs).
+    if [[ "$oom" == "true" ]]; then end="OOM-killed"; else end="exited"; fi
+    summary_row "| $LABEL | $RERANKER | - | - | - | - | - | - | - | $end before /health |"
     fail "container stopped before /health answered"
   fi
   health="$(curl -s --max-time 5 "$BASE_URL/health" || true)"
@@ -105,17 +125,11 @@ check "cgroup_* are numbers or null" \
   '[.cgroup_current_mib, .cgroup_peak_mib, .cgroup_limit_mib]
     | all(type == "number" or type == "null")'
 
-# One RSS row for the job summary (header only once per summary).
+# One RSS row for the job summary; the label uses the thread count the report actually ran with.
 threads="$(jq -r '.onnx_threads' <<<"$spike")"
-if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]] && ! grep -q '^| label | reranker' "$GITHUB_STEP_SUMMARY" 2> /dev/null; then
-  row="$(bash scripts/measure_rss.sh "$BASE_URL" "ci (onnx_threads=$threads)" --header)"
-else
-  row="$(bash scripts/measure_rss.sh "$BASE_URL" "ci (onnx_threads=$threads)")"
-fi
+row="$(bash scripts/measure_rss.sh "$BASE_URL" "ci (onnx_threads=$threads)")"
 echo "$row"
-if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
-  echo "$row" >> "$GITHUB_STEP_SUMMARY"
-fi
+summary_row "$row"
 
 docker stop "$NAME" > /dev/null
 oom="$(docker inspect -f '{{.State.OOMKilled}}' "$NAME")"
