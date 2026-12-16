@@ -257,19 +257,20 @@ Example `/spike` body (values illustrative):
 
 ### Image (`Dockerfile`)
 
-- **Builder stage.** `FROM python:3.13-slim-bookworm`. Copies the uv binary from `ghcr.io/astral-sh/uv:<pinned version>` and sets `UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=0 UV_PROJECT_ENVIRONMENT=/app/venv` ([uv Docker guide](https://docs.astral.sh/uv/guides/integration/docker/)). Then:
+- **Builder stage.** `FROM python:3.13-slim-bookworm`. Copies the uv binary from `ghcr.io/astral-sh/uv:<pinned version>` and sets `UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=0 UV_PROJECT_ENVIRONMENT=/opt/venv` ([uv Docker guide](https://docs.astral.sh/uv/guides/integration/docker/)). Then:
   1. `COPY pyproject.toml uv.lock README.md` (uv_build reads the `readme`)
   2. `uv sync --locked --no-default-groups --no-install-project --no-editable`. `--no-default-groups` drops `dev`, and `eval` was never a default group.
-  3. `COPY scripts/download_models.sh` and run it with `MODELS_DIR=/app/.models PYTHON=/app/venv/bin/python`
+  3. `COPY scripts/download_models.sh` and run it with `MODELS_DIR=/app/.models PYTHON=/opt/venv/bin/python`
   4. `COPY backend/src`, then `uv sync --locked --no-default-groups --no-editable`
 
   This order means editing the code doesn't download the models again.
+- **The venv lives at `/opt/venv`, outside `WORKDIR /app`** (revised after the first CI run, where `/app/venv` tripped the AC13 `test ! -d venv` check). A `venv/` inside `/app` can then only come from the build context, so the check still catches a leaked dev venv. Both stages use the same path because a venv's script shebangs hard-code it.
 - **Runtime stage.** The same base image, so the venv's interpreter path matches.
   - `WORKDIR /app`, stated explicitly in this stage (a stage's `WORKDIR` isn't inherited from the builder stage). The AC13 checks (`test ! -e .env`, `test ! -d venv`) and relative paths run from here.
   - `useradd --uid 10001 app`
-  - `COPY --from=builder --chown=app:app` for `/app/venv` and `/app/.models`
+  - `COPY --from=builder --chown=app:app` for `/opt/venv` and `/app/.models`
   - `ARG GIT_SHA` declared last, so it doesn't invalidate the cache
-  - `ENV PATH=/app/venv/bin:$PATH MODELS_DIR=/app/.models HF_HUB_OFFLINE=1 GIT_SHA=$GIT_SHA PORT=10000 PYTHONUNBUFFERED=1`
+  - `ENV PATH=/opt/venv/bin:$PATH MODELS_DIR=/app/.models HF_HUB_OFFLINE=1 GIT_SHA=$GIT_SHA PORT=10000 PYTHONUNBUFFERED=1`
   - `USER app`, `EXPOSE 10000`
   - `CMD ["sh", "-c", "exec uvicorn supportops.main:app --host 0.0.0.0 --port \"$PORT\" --workers 1"]`
 

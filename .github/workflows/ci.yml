@@ -139,7 +139,17 @@ jobs:
           [[ "$uid" != "0" ]]
 
       - name: Check secrets and dev files are not in the image
-        run: docker run --rm supportops:ci sh -c 'test ! -e .env && test ! -d venv && test ! -d frontend'
+        # Runs from WORKDIR /app. The image's own venv is /opt/venv, so any of these inside /app
+        # leaked in from the build context. Every path is checked and each one found is named.
+        run: |
+          docker run --rm supportops:ci sh -c '
+            found=0
+            if [ -e .env ]; then echo "found in /app: .env"; found=1; fi
+            if [ -d venv ]; then echo "found in /app: venv/"; found=1; fi
+            if [ -d frontend ]; then echo "found in /app: frontend/"; found=1; fi
+            [ "$found" = 0 ] && echo "ok: no .env, venv/ or frontend/ in /app"
+            exit "$found"
+          '
 
       - name: Smoke under 512m, reranker on
         run: MEMORY_LIMIT=512m bash scripts/smoke_container.sh supportops:ci true

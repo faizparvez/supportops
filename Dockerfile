@@ -13,10 +13,13 @@ COPY --from=ghcr.io/astral-sh/uv:0.11.21 /uv /uvx /bin/
 
 # Compile .pyc now (faster startup), copy instead of hard-linking out of the uv cache, never
 # download a different Python (use the base image's), and put the venv at a fixed path.
+# The venv lives in /opt, outside WORKDIR /app, so a `venv/` inside /app can only have leaked in
+# from the build context (CI checks for that). Both stages use the same path: a venv's scripts
+# hard-code it in their shebangs.
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
     UV_PYTHON_DOWNLOADS=0 \
-    UV_PROJECT_ENVIRONMENT=/app/venv
+    UV_PROJECT_ENVIRONMENT=/opt/venv
 
 WORKDIR /app
 
@@ -28,7 +31,7 @@ RUN uv sync --locked --no-default-groups --no-install-project --no-editable
 # 2. Models baked into the image, so the container never downloads at startup (HF_HUB_OFFLINE=1).
 #    This layer depends only on the lockfile and the script, not on the app source.
 COPY scripts/download_models.sh scripts/download_models.sh
-RUN MODELS_DIR=/app/.models PYTHON=/app/venv/bin/python bash scripts/download_models.sh
+RUN MODELS_DIR=/app/.models PYTHON=/opt/venv/bin/python bash scripts/download_models.sh
 
 # 3. The app itself, installed as a normal (non-editable) package into the venv.
 COPY backend/src backend/src
@@ -44,12 +47,12 @@ WORKDIR /app
 # Fixed non-root UID, so the CI check `id -u` != 0 is stable.
 RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin app
 
-COPY --from=builder --chown=app:app /app/venv /app/venv
+COPY --from=builder --chown=app:app /opt/venv /opt/venv
 COPY --from=builder --chown=app:app /app/.models /app/.models
 
 # Declared last: a new commit SHA only changes the layers below, not the cached ones above.
 ARG GIT_SHA
-ENV PATH=/app/venv/bin:$PATH \
+ENV PATH=/opt/venv/bin:$PATH \
     MODELS_DIR=/app/.models \
     HF_HUB_OFFLINE=1 \
     GIT_SHA=$GIT_SHA \
