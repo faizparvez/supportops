@@ -5,6 +5,7 @@
 - **Revised:** 2026-11-28 (verification review: Render's 512 MB marked unconfirmed; it becomes a pre-milestone check)
 - **Revised:** 2026-11-28 (plan 02: image is `linux/amd64` only for now and is built in GitHub Actions or on Render, never locally; `arm64` is added only if we switch to Oracle. The memory spike, milestone M0b, loads the real dependency set with the reranker on and off.)
 - **Revised:** 2026-12-13 (M0a: `GET /health` always returns 200 and reports the database in a separate `db` field. See "Health check contract" below.)
+- **Revised:** 2026-12-17 (M0b: CI measurements recorded; the switch trigger fired; Oracle planned before M2. The host switch itself will be a new ADR superseding this one's host decision.)
 - **Revised:** 2026-12-15 (M0b: free-instance limits confirmed in the Render dashboard; the trigger is defined as peak RSS against 460.8 MiB; the deploy pipeline is GHCR plus a deploy hook; health timeouts tightened to 3 s connect / 4 s overall.)
 
 ## Context
@@ -91,9 +92,31 @@ So the deployed image is byte-identical to the one smoke-tested under the memory
 
 ### Measurements (M0b)
 
-Filled in after the first Render deploy (post-merge; spec 01, task T25): four RSS rows (Render and CI, reranker on and off) each with its `ONNX_THREADS`, cold-start median/min/max (taken with `SPIKE_ENABLED=true`, so they include model loading), Render `app_init_seconds` (paid on every cold start while the spike is on), compressed and uncompressed image sizes, date, SHA, each flag toggle, and the decision.
+**CI, run 49863118740, commit `5c0c358`, 2026-12-16.** `linux/amd64` image on a GitHub-hosted runner, `--memory` equal to `--memory-swap` (no swap), `ONNX_THREADS=1` (the `render.yaml` value), `SPIKE_ENABLED=true`, models baked in, `HF_HUB_OFFLINE=1`. RSS is `VmRSS` after each step, from the runner's `Spike step` log lines. All values are in MiB, and the % is of 512 MiB.
 
-_Pending._
+| Run | imports | graph | presidio | embedder | reranker | llm_clients | embed | rerank | presidio_analyze | db | Peak RSS | cgroup peak | % of 512 | OOM kill |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| CI 512m, reranker **on** | 251.5 | 251.5 | 306.0 | 475.6 | 576.1 | 577.8 | 579.4 | 579.9 | killed here | not reached | ≥ 579.9 | n/a | ≥ 113% | **yes**, about 6 s after start, before `/health` |
+| CI 512m, reranker **off** | 251.5 (after imports) | | | 477.1 (after models) | skipped | | | skipped | | | 493.2 (steady 493.2) | 420.4 | 96.3% | no |
+| CI 2g, reranker **on** | 251.4 | 251.4 | 305.8 | 476.1 | 574.4 | 576.0 | 577.7 | 578.1 | 588.6 | 592.0 | 592.0 | see run summary | 115.6% | no |
+
+The reranker-off row comes from the report's fields (`rss_after_imports_mib`, `rss_after_models_mib`, steady and peak), because a passing run doesn't print its step log lines. The 2g steady and cgroup values are in that run's job summary. The uncompressed image size wasn't recorded in this run, because the size step was skipped after the smoke failure. It is recorded from the next run, and the compressed size from the first `main` run.
+
+What the numbers show:
+
+- **Where the memory goes.** Imports take about 250 MiB, Presidio with spaCy `en_core_web_sm` about 55 MiB, the bge-small embedder about 170 MiB, and the MiniLM-L6 reranker about 100 MiB. Even with the reranker off, the set sits at about 477 MiB after the models load.
+- **`VmRSS` can exceed the cgroup limit without a kill.** In the 512m reranker-on run, `VmRSS` reached 579.9 MiB before the kill, and with the reranker off the cgroup peak (420.4) stayed below peak RSS (493.2). `VmRSS` also counts file-backed pages (shared libraries, memory-mapped model files), which the kernel can reclaim under the cgroup limit, so RSS overstates cgroup pressure. The kill came once `presidio_analyze` needed memory that couldn't be reclaimed. The trigger uses peak RSS on purpose, as the cautious reading.
+
+**Render rows** (after merge, spec 01 T25; `ONNX_THREADS=1`):
+
+| Run | Peak RSS | Steady RSS | cgroup peak | `cgroup_limit_mib` | % of 512 | OOM kill |
+|---|---|---|---|---|---|---|
+| Render, reranker **off** | _pending (T25)_ | | | | | |
+| Render, reranker **on** | not run: OOM-killed in CI at 512 MiB | | | | | |
+
+Cold start (median / min / max of at least 3 runs, with `SPIKE_ENABLED=true` and `RERANKER_ENABLED=false`, so model loading is included), Render `app_init_seconds` (paid on every cold start while the spike is on), image sizes and each flag toggle: _pending (T25)_. If the spike-on service is OOM-killed or crash-loops on Render, that is recorded here as the result, and `SPIKE_ENABLED` is set back to `false` at once.
+
+**Decision (2026-12-17).** The trigger, as worded above, is "**peak RSS (`VmHWM`) with the reranker on above 90% of the limit, i.e. 512 MiB × 0.90 = 460.8 MiB, or any out-of-memory kill**". It fired: with the reranker on, the spike was OOM-killed at 512 MiB, and even with the reranker off, peak RSS was 493.2 MiB (96.3%). **Oracle planned before M2.** Render keeps hosting the skeleton (`SPIKE_ENABLED=false`, `RERANKER_ENABLED=false`) until then. Per `docs/adr/README.md`, the switch itself will be recorded by a new ADR that supersedes this ADR's host decision. That ADR is written by the Oracle migration feature, which also adds the `linux/arm64` build.
 
 ## Consequences and tradeoffs
 

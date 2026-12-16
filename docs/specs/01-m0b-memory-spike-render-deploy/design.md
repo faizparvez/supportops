@@ -3,6 +3,7 @@
 - **Spec:** [spec.md](spec.md)
 - **Status:** Approved
 - **Date:** 2026-12-15
+- **Amended:** 2026-12-17: the trigger fired in CI (run 49863118740, `5c0c358`). The 512 MiB smokes are now report-only, a 2g reranker-on smoke gates CI, and Render runs with the reranker off. See spec "Amended".
 
 ## Summary
 
@@ -251,7 +252,7 @@ Example `/spike` body (values illustrative):
 | --- | --- | --- |
 | `bash scripts/check_wheels.sh` | For each of `x86_64-pc-windows-msvc`, `x86_64-manylinux_2_28` and `aarch64-manylinux_2_28` it runs `uv pip compile pyproject.toml --python-version 3.13 --python-platform "$p" --only-binary :all: > /dev/null` and prints `OK <platform>` or the uv error. `en_core_web_sm` stays the URL source that `uv add` writes to `[tool.uv.sources]`. `uv pip compile` respects `tool.uv.sources` unless `--no-sources` is passed ([uv CLI](https://docs.astral.sh/uv/reference/cli/)), and the source is a `py3-none-any` wheel, so `--only-binary :all:` accepts it. Uses no venv, so `UV_PROJECT_ENVIRONMENT` doesn't matter. | 0 if all three resolve, else 1 |
 | `bash scripts/download_models.sh` | `MODELS_DIR` defaults to `.models`. `PYTHON` defaults to `venv/Scripts/python`, then `venv/bin/python`, then `python`. For each model id, inline Python first builds the model with `local_files_only=True`. On `ValueError` it logs `downloading <id>` and builds it again online. Otherwise it logs `skipping <id> (present)`. The model ids are defined in the script and checked against `steps.py` by a unit test. The script doesn't import `supportops`, so the Docker layer that runs it doesn't depend on the source code. | 0 when both models are present at the end |
-| `bash scripts/smoke_container.sh <image> <true\|false>` (CI only) | Runs `docker run -d --network host --memory "$MEMORY_LIMIT" --memory-swap "$MEMORY_LIMIT" -e PORT=8080 -e SPIKE_ENABLED=true -e RERANKER_ENABLED=$2 -e HF_HUB_OFFLINE=1 -e DATABASE_URL=...`. Polls `/health` for up to 180 s, failing early if the container stops, until it gets 200 with `"db":"ok"`. Fetches `/spike` and uses `jq` (present on runners) to check every `init` and `steps` status is `ok` or `skipped`, that `.steps.rerank.status` matches the flag (`ok` or `skipped`), and that `.reranker_enabled` matches. Appends the `measure_rss.sh` row to `$GITHUB_STEP_SUMMARY`. Stops the container, checks `docker inspect -f '{{.State.OOMKilled}}'` is `false`, prints `docker logs` on failure, and removes it. | non-zero on any failed check |
+| `bash scripts/smoke_container.sh <image> <true\|false>` (CI only) | Runs `docker run -d --network host --memory "$MEMORY_LIMIT" --memory-swap "$MEMORY_LIMIT" -e PORT=8080 -e SPIKE_ENABLED=true -e RERANKER_ENABLED=$2 -e HF_HUB_OFFLINE=1 -e DATABASE_URL=...`. Polls `/health` for up to 180 s, failing early if the container stops, until it gets 200 with `"db":"ok"`. Fetches `/spike` and uses `jq` (present on runners) to check every `init` and `steps` status is `ok` or `skipped`, that `.steps.rerank.status` matches the flag (`ok` or `skipped`), and that `.reranker_enabled` matches. Appends the `measure_rss.sh` row to `$GITHUB_STEP_SUMMARY`. Stops the container, checks `docker inspect -f '{{.State.OOMKilled}}'` is `false`, prints `docker logs` on failure, and removes it. **Amended 2026-12-17:** `ONNX_THREADS` (default 1) is passed through, and the label carries the memory limit. With `REPORT_ONLY=1`, any failure, including an OOM kill, is written to the summary row and the script exits 0. An OOM kill shows as `OOM-killed before /health`, or as `(OOM-killed)` after the verdict if the kill happens after `/spike`. | gating: non-zero on any failed check; `REPORT_ONLY=1`: 0 once a row is written |
 | `bash scripts/measure_rss.sh <base-url> [label] [--header]` | Waits for `/health` 200 (up to 300 s, for Render wake-up), then `GET /spike` (exits 1 with "spike disabled" on 404). Prints one Markdown row: `\| label \| reranker \| after_imports \| after_models \| steady \| peak \| cgroup_peak \| steady_% \| peak_% \| verdict \|`. `MEMORY_LIMIT_MIB` defaults to 512 and `THRESHOLD_PCT` to 90. The percentages and verdict use `awk`. A `null` prints `n/a`, and the verdict is `N/A` if the value the trigger uses is null (Q3). The verdict compares **peak RSS** (`rss_peak_mib`, `VmHWM`) with `MEMORY_LIMIT_MIB × THRESHOLD_PCT / 100` = 460.8 MiB by default (Q1, Q4). | 0 when a row is printed, whether PASS or FAIL |
 | `bash scripts/measure_cold_start.sh <base-url>` | Records `date +%s.%N`, then loops `curl -s --max-time 120 <base>/health` every 1 s for up to 300 s, until HTTP 200 and the body contains `"status":"ok"`. Prints `cold_start_seconds=<n> utc=<date -u +%FT%TZ>`. | 0 on success, 1 on timeout |
 
@@ -287,13 +288,15 @@ Example `/spike` body (values illustrative):
     - `docker image inspect -f '{{.Os}}/{{.Architecture}}'` equals `linux/amd64`
     - `docker run --rm supportops:ci id -u` is not `0`
     - `docker run --rm supportops:ci sh -c 'test ! -e .env && test ! -d venv && test ! -d frontend'`
-  - `MEMORY_LIMIT=512m bash scripts/smoke_container.sh supportops:ci true`, then the same with `false`.
-  - **Deviation (2026-12-16, after CI run 49857190278 OOM-killed the reranker-on smoke about 6 s after start, before `/health`):**
-    - Both smoke runs pass `ONNX_THREADS=1` (the `render.yaml` value; `smoke_container.sh` defaults to 1), so CI measures the production thread count.
-    - The reranker-off smoke runs with `if: ${{ !cancelled() }}`, so it still runs when the reranker-on smoke fails. A run that dies before `/health` writes a row ending in `OOM-killed before /health` instead of numbers, so the summary always has both rows. The job still fails.
-    - A report-only diagnostic step (`continue-on-error: true`, also `!cancelled()`) runs the image once with `--memory 2g`, reranker on and `ONNX_THREADS=1`, and writes the `/spike` memory fields to the summary. It shows how far over 512 MiB the full set goes. It never decides PASS/FAIL.
-    - The spike runner logs one INFO line per step (`Spike step <name> <status>: rss=… peak=…`), so a killed container's log shows the last step reached.
-    - Diagnosis only: memory optimisation stays out of scope (spec).
+  - **Smokes (amended 2026-12-17; every run uses `ONNX_THREADS=1`, the `render.yaml` value):**
+    1. **Gate:** `MEMORY_LIMIT=2g bash scripts/smoke_container.sh supportops:ci true`, with the full checks. An OOM kill, a step error or a `/health` timeout fails the job. **2g is a stand-in until the Oracle feature sets this to the VM's real memory limit.**
+    2. **Report only:** `MEMORY_LIMIT=512m REPORT_ONLY=1 ... true`, then `... false`, both with `if: ${{ !cancelled() }}`. They record Render's limit; an OOM kill is written as `OOM-killed` in the summary row, and the job doesn't fail.
+    3. The image-size step also runs with `!cancelled()`.
+  - **History.**
+    - Run 49857190278 (`c90076f`): the 512m reranker-on smoke was OOM-killed about 6 s after start, before `/health`.
+    - 2026-12-16 deviation: `ONNX_THREADS=1`, the reranker-off smoke on `!cancelled()`, a report-only 2g diagnostic step, and per-step RSS log lines (`Spike step <name> <status>: rss=… peak=…`), so a killed container's log shows the last step reached.
+    - Run 49863118740 (`5c0c358`) then measured the trigger (ADR-0023). The 2g gate replaces the diagnostic step.
+    - Memory optimisation stays out of scope (spec).
   - The uncompressed size (`docker image inspect -f '{{.Size}}'`, in MiB) goes to the job summary.
   - **Only on `push` to `main`:**
     - `docker/login-action@v3` to `ghcr.io` with `GITHUB_TOKEN`
@@ -377,15 +380,15 @@ sequenceDiagram
 ```
 
 1. A PR or push triggers CI. `backend` runs lint, types, tests and the wheel check. `image` builds the image with the GHA layer cache. A build error fails the job (R16).
-2. The image job checks the platform, the non-root UID and the files missing from the image, then starts the container under the memory cap with the reranker on.
+2. The image job checks the platform, the non-root UID and the files missing from the image, then starts the gating container under `--memory 2g` with the reranker on (amended 2026-12-17).
 3. In the container, `create_app()` mounts `/spike` because `SPIKE_ENABLED=true`. The lifespan lazy-imports `spike.runner` and runs `run_spike`. Each step goes through `run_step`, which catches any exception (step `error`, class name only, full traceback logged). So startup always finishes, and uvicorn then binds the port.
 4. If an init step failed, its dependent workload step is recorded as `error` with `InitFailed`. If `DATABASE_URL` is unset, `db` is `skipped`.
 5. `smoke_container.sh` polls `/health`. If the container stops first (OOM or crash) it fails immediately. After 180 s it fails on the timeout.
 6. It reads `/spike` and fails on any `error` status. It stops the container and fails if `OOMKilled` is `true`.
-7. Steps 2 to 6 run again with `RERANKER_ENABLED=false`. Both RSS rows and the uncompressed size go to the job summary. Crossing the threshold shows `FAIL` in the row but doesn't fail the job (R16, Q6 of the spec).
+7. Steps 2 to 6 run twice more under `--memory 512m` with `REPORT_ONLY=1`, with the reranker on and then off. Their rows, which show `OOM-killed` explicitly where it happens, and the uncompressed size go to the job summary. Neither these runs nor crossing the threshold fails the job (R16, Q6 of the spec, amended 2026-12-17).
 8. On `main`, the image job pushes only the SHA tag. When `backend`, `frontend` and `image` have all passed, `deploy` retags that SHA image as `latest` with `docker buildx imagetools create` (no rebuild), then calls the hook with the SHA tag. A non-2xx response fails the job; the most common cause is a 400 for a bad `imgURL`.
 9. Render pulls the public image and starts it. With `SPIKE_ENABLED=false` (the normal state) startup is only the FastAPI app. `/health` answers within 4 s even while Neon is waking, so Render doesn't restart the instance.
-10. To measure, the author sets `SPIKE_ENABLED=true` in the Render dashboard, which restarts the service, then runs `measure_rss.sh` (reranker on, then off) and `measure_cold_start.sh` at least 3 times after 16 or more idle minutes. The results go into ADR-0023, and the flag is set back to `false`.
+10. To measure, the author sets `SPIKE_ENABLED=true` (with `RERANKER_ENABLED=false`) in the Render dashboard, which restarts the service. They then run `measure_rss.sh` and `measure_cold_start.sh` at least 3 times, each after 16 or more idle minutes. If the spike-on service is OOM-killed or crash-loops, that is recorded as the result and `SPIKE_ENABLED` is set back to `false` at once. The results go into ADR-0023, and the flag is set back to `false` (amended 2026-12-17; reranker-on was OOM-killed in CI, so it isn't run on Render).
 
 ## Error handling
 
@@ -445,12 +448,12 @@ Unit tests use fake step functions, monkeypatched on `supportops.spike.steps`, s
 | AC11 | unit | `test_config.py`: defaults (`spike_enabled=False`, `reranker_enabled=True`, `onnx_threads=4`, `models_dir=Path(".models")`), parsing from `monkeypatch.setenv`, `ONNX_THREADS=0` rejected. It reads `.env.example` and asserts each of the four names is present. |
 | AC12 | e2e (CI) | `docker image inspect` gives `linux/amd64`, `id -u` isn't 0, `/health` answers on `PORT=8080` |
 | AC13 | e2e (CI) and command | The `sh -c 'test ! -e .env && ...'` check exits 0. `grep -rn "api.render.com/deploy\|neon.tech" --exclude-dir=venv --exclude-dir=node_modules .` finds only placeholders. |
-| AC14 | e2e (CI) | The image job is green on the PR. The summary has two RSS rows and the size. The script logs `OOMKilled=false` twice. |
+| AC14 | e2e (CI) | The image job is green on the PR. The summary has the 2g gating row, both 512m report-only rows (numbers or `OOM-killed`) and the size. The gating run logs `OOMKilled=false` (amended 2026-12-17). |
 | AC15 | unit | `venv/Scripts/python -m pytest -m "not integration"` with no `.models/`. The fakes mean no model is built. |
-| AC16 | Manual (after merge) | `curl -s https://<service>.onrender.com/health` gives `{"status":"ok","db":"ok"}`. With the spike on, `/spike` `git_sha` equals the merge commit SHA. |
+| AC16 | Manual (after merge) | `curl -s https://<service>.onrender.com/health` gives `{"status":"ok","db":"ok"}`. With the spike on and the reranker off, `/spike` `git_sha` equals the merge commit SHA. If that run is OOM-killed or crash-loops, the check is recorded as not met with the reason, and the spike is turned off at once (amended 2026-12-17). |
 | AC17 | Manual | `bash scripts/measure_rss.sh http://localhost:8000` (local, spike on) and against the Render URL: one well-formed row, exit 0 |
 | AC18 | Manual | `bash scripts/measure_cold_start.sh https://<service>.onrender.com` after 16 or more idle minutes prints `cold_start_seconds=` and exits 0 |
-| AC19 | Command (doc check) | ADR-0023 "Measurements (M0b)": 4 rows (Render and CI, reranker on and off) each with its `ONNX_THREADS` value, cold-start median, minimum and maximum with the note that they were taken with `SPIKE_ENABLED=true`, both sizes, date, SHA, and the decision sentence |
+| AC19 | Command (doc check) | ADR-0023 "Measurements (M0b)" (amended 2026-12-17): the three CI rows with per-step RSS (filled now, T19a), the Render reranker-off row, and the Render reranker-on row marked "not run: OOM-killed in CI", each with its `ONNX_THREADS` value, cold-start median, minimum and maximum with the note that they were taken with `SPIKE_ENABLED=true`, both sizes, date, SHA, and the decision sentence ending "Oracle planned before M2" |
 | AC20 | Command (doc check) | README deploy section names the three scripts. `grep -n "…" docs/04-resume-map.md` has no M0b hits. |
 | AC21 | unit | `test_health_answers_within_5s_when_db_hangs`: `ping` patched to sleep 60 s, the real `PING_TIMEOUT_SECONDS`, `GET /health` through the client returns 200 with `db == "error"`, and `perf_counter` elapsed is under 5 s (about 4 s per run). `grep` finds "3 s" and "4 s" in ADR-0023. |
 | AC22 | Command (doc check) | `grep -n "multi-arch" docs/adr/0022-*.md` finds nothing, and the new `linux/amd64` wording is present |
@@ -492,6 +495,7 @@ None new. The spec's decisions fall under existing ADRs, which this feature revi
     - the `ONNX_THREADS` value used for each row (`1` on Render, the production setting)
     - that the cold-start runs were taken with `SPIKE_ENABLED=true`, so the models load at startup and the cold-start number includes model loading (an upper bound for a spike-off service)
   - the trigger definition: peak RSS with the reranker on, against 90% of 512 MiB = 460.8 MiB, checked against `cgroup_limit_mib` read on Render (Q1, Q4)
+  - amended 2026-12-17: the outcome "Oracle planned before M2". ADR-0023 records only the measurements and that plan. Per `docs/adr/README.md`, the host switch is a **new ADR that supersedes ADR-0023's host decision**, written by the Oracle migration feature, not by this one.
 - **ADR-0022:** "`linux/amd64` image build and container smoke test; `arm64` added with an Oracle switch" (AC22).
 
 ## Open questions

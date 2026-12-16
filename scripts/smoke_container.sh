@@ -2,18 +2,25 @@
 # Smoke-test the API image under a hard memory cap (CI only; needs docker, curl and jq).
 #
 # Starts the container with the spike on, waits for /health with "db":"ok", checks every /spike
-# step status and memory field with jq, appends the RSS row to the job summary, then stops the
-# container and fails if the kernel OOM-killed it.
+# step status and memory field with jq, appends one row to the job summary, then stops the
+# container and checks whether the kernel OOM-killed it.
 #
 # --memory-swap equal to --memory means no swap: without it Docker allows as much swap again as
-# the memory limit, which would hide an OOM that Render's 512 MB instance would hit.
+# the memory limit, which would hide an OOM.
+#
+# Two modes (spec R15/R16, amended 2026-12-17):
+#   gating (default)  any failed check or OOM kill exits 1 and fails the job
+#   REPORT_ONLY=1     the outcome is written to the summary (an OOM kill shows as "OOM-killed"
+#                     in the verdict cell) and the script exits 0. Used for the 512m runs, which
+#                     measure Render's limit but no longer gate CI since the trigger fired.
 #
 # Usage: bash scripts/smoke_container.sh <image> <true|false>
 #   $2            RERANKER_ENABLED for this run
 #   MEMORY_LIMIT  docker --memory value (default: 512m)
 #   ONNX_THREADS  onnxruntime threads (default: 1, the render.yaml production value)
+#   REPORT_ONLY   1 for report-only mode (default: 0)
 #   DATABASE_URL  DSN of the CI Postgres service (required; reached via --network host)
-# Exit: non-zero on any failed check.
+# Exit: gating mode non-zero on any failed check; report-only mode 0 once a row is written.
 set -euo pipefail
 
 if [[ $# -ne 2 || ( "$2" != "true" && "$2" != "false" ) ]]; then
@@ -25,13 +32,19 @@ IMAGE="$1"
 RERANKER="$2"
 MEMORY_LIMIT="${MEMORY_LIMIT:-512m}"
 ONNX_THREADS="${ONNX_THREADS:-1}"
+REPORT_ONLY="${REPORT_ONLY:-0}"
 : "${DATABASE_URL:?DATABASE_URL must be set (the CI Postgres service)}"
 PORT=8080
 BASE_URL="http://localhost:$PORT"
 WAIT_SECONDS=180
-NAME="supportops-smoke-reranker-$RERANKER"
+NAME="supportops-smoke-$MEMORY_LIMIT-reranker-$RERANKER"
+LABEL="ci $MEMORY_LIMIT (onnx_threads=$ONNX_THREADS)"
+if [[ "$REPORT_ONLY" == "1" ]]; then
+  LABEL="$LABEL, report only"
+fi
 
 ok=0
+row_written=0
 # On any exit: print the logs if a check failed, then remove the container.
 cleanup() {
   if [[ "$ok" != "1" ]]; then
@@ -42,13 +55,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-fail() {
-  echo "FAIL: $*" >&2
-  exit 1
-}
-
 # summary_row <row>: append a row to the job summary, with the table header if it's the first.
 summary_row() {
+  row_written=1
+  echo "$1"
   [[ -n "${GITHUB_STEP_SUMMARY:-}" ]] || return 0
   if ! grep -q '^| label | reranker' "$GITHUB_STEP_SUMMARY" 2> /dev/null; then
     echo "| label | reranker | after_imports | after_models | steady | peak | cgroup_peak | steady_% | peak_% | verdict |" >> "$GITHUB_STEP_SUMMARY"
@@ -57,9 +67,21 @@ summary_row() {
   echo "$1" >> "$GITHUB_STEP_SUMMARY"
 }
 
-LABEL="ci (onnx_threads=$ONNX_THREADS)"
+# fail <reason>: gating mode exits 1. Report-only mode records the reason in the summary (if no
+# row was written yet) and exits 0, so the job goes on.
+fail() {
+  echo "FAIL: $*" >&2
+  if [[ "$REPORT_ONLY" == "1" ]]; then
+    if [[ "$row_written" == "0" ]]; then
+      summary_row "| $LABEL | $RERANKER | - | - | - | - | - | - | - | $* |"
+    fi
+    echo "== report only: not failing the job"
+    exit 0
+  fi
+  exit 1
+}
 
-echo "== smoke: $IMAGE, RERANKER_ENABLED=$RERANKER, ONNX_THREADS=$ONNX_THREADS, memory=$MEMORY_LIMIT"
+echo "== smoke: $IMAGE, RERANKER_ENABLED=$RERANKER, ONNX_THREADS=$ONNX_THREADS, memory=$MEMORY_LIMIT, report_only=$REPORT_ONLY"
 docker run -d --name "$NAME" --network host \
   --memory "$MEMORY_LIMIT" --memory-swap "$MEMORY_LIMIT" \
   -e PORT="$PORT" \
@@ -76,18 +98,19 @@ while true; do
   if [[ "$(docker inspect -f '{{.State.Running}}' "$NAME")" != "true" ]]; then
     oom="$(docker inspect -f '{{.State.OOMKilled}}' "$NAME")"
     echo "OOMKilled=$oom"
-    # No /spike report exists, so the row records how it ended; the step log lines show how far
-    # it got (printed with the container logs).
-    if [[ "$oom" == "true" ]]; then end="OOM-killed"; else end="exited"; fi
-    summary_row "| $LABEL | $RERANKER | - | - | - | - | - | - | - | $end before /health |"
-    fail "container stopped before /health answered"
+    # No /spike report exists, so the row records how it ended; the "Spike step" log lines
+    # (printed with the container logs) show how far it got.
+    if [[ "$oom" == "true" ]]; then
+      fail "OOM-killed before /health"
+    fi
+    fail "exited before /health"
   fi
   health="$(curl -s --max-time 5 "$BASE_URL/health" || true)"
   if [[ "$health" == *'"db":"ok"'* ]]; then
     break
   fi
   if ((SECONDS >= deadline)); then
-    fail "/health not ok with db ok after ${WAIT_SECONDS}s (last body: ${health:-none})"
+    fail "/health not ok with db ok after ${WAIT_SECONDS}s"
   fi
   sleep 2
 done
@@ -124,17 +147,22 @@ check "rss_* and app_init_seconds are numbers" \
 check "cgroup_* are numbers or null" \
   '[.cgroup_current_mib, .cgroup_peak_mib, .cgroup_limit_mib]
     | all(type == "number" or type == "null")'
+echo "app_init_seconds=$(jq -r '.app_init_seconds' <<<"$spike")"
 
-# One RSS row for the job summary; the label uses the thread count the report actually ran with.
+# The row's percentages and verdict are against Render's 512 MiB (measure_rss.sh defaults), even
+# for a run with a larger cap: the question is always "would this fit Render free?".
 threads="$(jq -r '.onnx_threads' <<<"$spike")"
-row="$(bash scripts/measure_rss.sh "$BASE_URL" "ci (onnx_threads=$threads)")"
-echo "$row"
-summary_row "$row"
+row="$(bash scripts/measure_rss.sh "$BASE_URL" "${LABEL/onnx_threads=$ONNX_THREADS/onnx_threads=$threads}")"
 
+# Stop first, then write the row: an OOM kill is only known once the container has stopped.
 docker stop "$NAME" > /dev/null
 oom="$(docker inspect -f '{{.State.OOMKilled}}' "$NAME")"
 echo "OOMKilled=$oom"
-[[ "$oom" == "false" ]] || fail "container was OOM-killed"
+if [[ "$oom" == "true" ]]; then
+  summary_row "${row% |} (OOM-killed) |"
+  fail "OOM-killed after /spike"
+fi
+summary_row "$row"
 
 ok=1
-echo "== smoke passed (RERANKER_ENABLED=$RERANKER)"
+echo "== smoke passed (RERANKER_ENABLED=$RERANKER, memory=$MEMORY_LIMIT)"

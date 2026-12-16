@@ -13,6 +13,7 @@ Each milestone lists: Goal · Tasks · Acceptance criteria · Tests required · 
 | M0a | Scaffold + CI | `GET /health` locally and in CI |
 | M0b | Memory spike + Render deploy | Skeleton API live on Render; RAM measured; host decided |
 | M1 | Auth, tenants, isolation | One-click login as customer/admin; ephemeral demo customers |
+| Oracle | Oracle migration (before M2) | API served from the Oracle VM; new ADR supersedes ADR-0023's host decision |
 | M2 | Document ingestion | Upload a policy PDF, watch `queued → indexed` |
 | M3 | RAG chat + golden eval v1 | **Streaming cited answers and honest "I don't know"** |
 | M4 | LangGraph router + order tools | "Where is my order VO-10023?" with real data |
@@ -57,6 +58,7 @@ Each milestone lists: Goal · Tasks · Acceptance criteria · Tests required · 
 - **Eval metric moved:** none; produces the RAM / cold-start baseline.
 - **AI concepts:** CPU-only model serving (ONNX), model memory budgeting.
 - **⚠ Constraint risks:** this *is* the risk check. Render's 512 MB is unconfirmed; spaCy + two ONNX models + LangChain imports may not fit. Fallback plan exists (Oracle).
+- **Result (2026-12-17):** the trigger fired. With the reranker on, the spike was OOM-killed at 512 MiB in CI; with the reranker off it peaked at 493.2 MiB (96.3%). ADR-0023 records "Oracle planned before M2". Render hosts the skeleton (spike and reranker off) until then.
 
 ## M1: Auth, tenants and tenant isolation
 
@@ -79,6 +81,12 @@ Each milestone lists: Goal · Tasks · Acceptance criteria · Tests required · 
 - **Eval metric moved:** introduces the **cross-tenant leak count** (must be 0), run in CI from now on.
 - **AI concepts:** multi-tenant data isolation for AI apps (the foundation for "the AI only sees your data").
 - **⚠ Constraint risks:** `SET LOCAL` needs a transaction; with Neon's pooled (transaction-mode) endpoint, session settings outside a transaction don't stick. Demo-user rows add to Neon's 1 GB, so TTL cleanup matters.
+
+## Oracle migration (before M2)
+
+- **Goal:** move the API to the Oracle Always Free ARM VM before M2 adds the ingestion worker and the embedding workload, because the M0b measurements show the real dependency set doesn't fit Render free (ADR-0023, "Measurements (M0b)").
+- **Tasks:** a **new ADR superseding ADR-0023's host decision** (`docs/adr/README.md`: decisions are changed by a superseding ADR, never by rewriting); a `linux/arm64` image build in CI; a VM runbook (Docker, TLS via Caddy, OS updates, firewall); a deploy path from GHCR to the VM; the CI gating smoke's `--memory` set from the 2g stand-in to the VM's real memory limit.
+- **Acceptance criteria:** `/health` answers from the VM with `db: ok`; the spike runs there with the reranker on and no OOM kill; the measurements are recorded in the new ADR.
 
 ## M2: Document ingestion pipeline
 

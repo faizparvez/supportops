@@ -4,6 +4,7 @@
 - **Branch:** feat/01-m0b-memory-spike-render-deploy
 - **Roadmap milestone:** M0b: Memory spike + Render deploy
 - **Date:** 2026-12-14
+- **Amended:** 2026-12-17, after CI run 49863118740 on `5c0c358` measured the trigger. With the reranker on, the spike was OOM-killed at 512 MiB; a 2g run peaked at 592.0 MiB. With the reranker off it peaked at 493.2 MiB (96.3%). ADR-0023's trigger fired, so the author decided to plan Oracle before M2 and keep Render for the skeleton until then. Changed: R15, R16, R19, R22, R23, AC14, AC16, AC17, AC18, AC19, AC24, Q6.
 
 ## Overview
 
@@ -113,21 +114,19 @@ It's needed now because every later milestone (M2 ingestion, M3 retrieval, M6 Pr
 
 **CI**
 
-- **R15** On every pull request and every push to `main`, a CI job shall:
+- **R15** On every pull request and every push to `main`, a CI job shall (amended 2026-12-17):
   1. build the image with Docker Buildx, using a layer cache
-  2. run the container with `--memory` set to the confirmed Render limit, `SPIKE_ENABLED=true`, `RERANKER_ENABLED=true`, `HF_HUB_OFFLINE=1`, and `DATABASE_URL` pointing at the CI Postgres service
+  2. **gating smoke:** run the container with `--memory 2g`, `SPIKE_ENABLED=true`, `RERANKER_ENABLED=true`, `ONNX_THREADS=1`, `HF_HUB_OFFLINE=1`, and `DATABASE_URL` pointing at the CI Postgres service. 2g is a stand-in until the Oracle feature sets it to the VM's real memory limit.
   3. wait for `GET /health` to return 200 with `"db": "ok"`
   4. assert that every `GET /spike` step that isn't skipped is `ok`
   5. assert that Docker reports the container was not OOM-killed
-  6. repeat steps 2 to 5 with `RERANKER_ENABLED=false`
-  7. write the RSS values and the uncompressed image size to the GitHub job summary
-- **R16** The CI job shall fail on any of these:
+  6. **report-only smokes:** run the container twice more with `--memory` set to the confirmed Render limit (512 MiB) and `ONNX_THREADS=1`, once with `RERANKER_ENABLED=true` and once with `false`. Each writes its RSS row, or a row saying `OOM-killed`, to the job summary, and doesn't fail the job.
+  7. write the RSS rows of all three runs and the uncompressed image size to the GitHub job summary
+- **R16** The CI job shall fail on any of these (amended 2026-12-17):
   - a build error
-  - `/health` not reaching 200 within a fixed timeout
-  - a spike step in `error`
-  - an OOM kill
+  - in the **gating** smoke: `/health` not reaching 200 within a fixed timeout, a spike step in `error`, or an OOM kill
 
-  Crossing the ~90% RSS threshold does not fail the job: it is reported as PASS/FAIL in the job summary only, because the host decision is made from Render's numbers, not Docker's cgroup approximation (Q6).
+  The 512 MiB smokes are report-only. An OOM kill, a step error or crossing the ~90% RSS threshold there is recorded in the job summary, with an OOM kill shown explicitly as `OOM-killed`, and doesn't fail the job. The trigger has already fired (ADR-0023), so those runs now track the Render-limit numbers rather than gate (Q6).
 - **R17** Existing unit and integration tests shall not download models or need the heavy dependencies initialised. Spike-off behaviour is tested in the normal `pytest` run; the real model run happens only in the container job.
 
 **Deploy**
@@ -139,7 +138,7 @@ It's needed now because every later milestone (M2 ingestion, M3 retrieval, M6 Pr
   - `APP_ENV=production`
   - `DATABASE_URL` set as a secret in Render, never committed
   - `CORS_ORIGINS`
-  - `SPIKE_ENABLED` and `RERANKER_ENABLED`
+  - `SPIKE_ENABLED` and `RERANKER_ENABLED`. They are set in the dashboard to `SPIKE_ENABLED=false` (the skeleton runs with the spike off) and `RERANKER_ENABLED=false`, because the reranker-on spike was OOM-killed at 512 MiB in CI (amended 2026-12-17).
 
   This is defined in a committed `render.yaml` Blueprint (image runtime, `plan: free`, `healthCheckPath: /health`, secrets declared with `sync: false` so their values never enter the repo) (Q3). `DATABASE_URL` points at the Neon `prod` branch, never `dev` or `test` (Q5). Health checks must answer with 2xx/3xx within 5 seconds. After 60 seconds of failing checks, Render restarts the instance ([Render: health checks](https://render.com/docs/health-checks)).
 - **R20** The repo shall not contain or print any secret: the Render deploy hook URL, the Neon URL or a registry token. Secrets live in GitHub Actions secrets and Render environment variables.
@@ -152,7 +151,7 @@ It's needed now because every later milestone (M2 ingestion, M3 retrieval, M6 Pr
   3. print one table row with the reranker flag, the RSS values (after imports, after models, steady, peak), cgroup peak, steady and peak as a % of the limit, and PASS or FAIL against the ~90% trigger
 
   The same script shall work against a local server, the CI container and Render. Render free instances have no shell or SSH ([Render: SSH](https://render.com/docs/ssh)), so memory can only be read through HTTP.
-- **R22** `scripts/measure_cold_start.sh <base-url>` (bash, curl) shall time one cold start: from the first request until the first `GET /health` that returns 200 with `"status": "ok"`. It prints the seconds and the UTC time. The author runs it by hand from the laptop at least 3 times, each after at least 16 minutes with no traffic, and records the median, minimum and maximum, alongside `app_init_seconds` from `/spike` to separate Render's wake-up from the app's own startup (Q8). No scheduled probe.
+- **R22** `scripts/measure_cold_start.sh <base-url>` (bash, curl) shall time one cold start: from the first request until the first `GET /health` that returns 200 with `"status": "ok"`. It prints the seconds and the UTC time. The author runs it by hand from the laptop at least 3 times, each after at least 16 minutes with no traffic, and records the median, minimum and maximum, alongside `app_init_seconds` from `/spike` to separate Render's wake-up from the app's own startup (Q8). No scheduled probe. On Render these runs use `SPIKE_ENABLED=true` and `RERANKER_ENABLED=false` only (amended 2026-12-17). If the Render spike-on run is OOM-killed or crash-loops, the author records that as the result and sets `SPIKE_ENABLED=false` at once.
 
 **Health timeout**
 
@@ -160,13 +159,14 @@ It's needed now because every later milestone (M2 ingestion, M3 retrieval, M6 Pr
 
 **Results and docs**
 
-- **R23** ADR-0023 shall gain a "Measurements (M0b)" section containing:
-  - a table with one row each for Render and CI-limited Docker, each with the reranker on and with it off, and columns for steady RSS, peak RSS, cgroup peak, % of limit, and whether an OOM kill happened
+- **R23** ADR-0023 shall gain a "Measurements (M0b)" section containing (amended 2026-12-17):
+  - a table of CI rows, filled now: 512 MiB with the reranker on (OOM-killed) and off, and the 2g reranker-on run. Each row has per-step RSS, peak RSS, cgroup peak where available, % of 512 MiB, whether an OOM kill happened, `ONNX_THREADS`, the date and the run's SHA
+  - a Render row with the reranker off, filled after merge (T25), and a Render reranker-on row that says "not run: OOM-killed in CI at 512 MiB"
   - the cold start as the median of at least 3 runs, with the minimum and maximum
   - `app_init_seconds`
   - the image size, both uncompressed (CI) and compressed (registry or Render)
   - the date and the commit SHA
-  - the decision, made by applying the trigger rule exactly as worded: RSS > ~90% of the confirmed limit with the reranker on, or any OOM kill, means planning Oracle and adding an `arm64` build
+  - the decision, made by applying the trigger rule exactly as worded: RSS > ~90% of the confirmed limit with the reranker on, or any OOM kill, means planning Oracle and adding an `arm64` build. Outcome (2026-12-17): the trigger fired, so the decision is "Oracle planned before M2". The host switch itself is recorded by a new ADR that supersedes ADR-0023's host decision (`docs/adr/README.md`), written by the Oracle feature.
 - **R24** The README shall document the deploy pipeline and the new bash commands. `docs/04-resume-map.md` shall point its M0b rows at the real file paths.
 
 ## Acceptance criteria
@@ -192,24 +192,24 @@ It's needed now because every later milestone (M2 ingestion, M3 retrieval, M6 Pr
   - `docker run --rm <image> id -u` prints a UID other than 0
   - the container serves `/health` on the port given in `PORT`
 - [ ] **AC13** (R14, R20) In CI, `docker run --rm <image> sh -c 'test ! -e .env && test ! -d venv && test ! -d frontend'` exits 0. Searching the repo for `api.render.com/deploy` and `neon.tech` finds only placeholders.
-- [ ] **AC14** (R15, R16) The CI image job is green on the feature PR. Its job summary shows the RSS rows for the reranker on and off and the image size, and `docker inspect -f '{{.State.OOMKilled}}'` printed `false` for both runs.
+- [ ] **AC14** (R15, R16; amended 2026-12-17) The CI image job is green on the feature PR. Its job summary shows the 2g gating row, both 512 MiB report-only rows (each with numbers or `OOM-killed`) and the image size. `docker inspect -f '{{.State.OOMKilled}}'` printed `false` for the 2g gating run.
 - [ ] **AC15** (R17) `venv/Scripts/python -m pytest -m "not integration"` passes on a machine without `.models/` and without network access to Hugging Face.
 - [ ] **AC16** (R18, R19) After merging to `main`:
   - `curl -s https://<service>.onrender.com/health` returns 200 with `"status":"ok"` and `"db":"ok"`
-  - with the spike flag on, `GET /spike` reports the commit SHA of the merged commit
-- [ ] **AC17** (R21) `bash scripts/measure_rss.sh http://localhost:8000` (local, spike on) and `bash scripts/measure_rss.sh https://<service>.onrender.com` each print one well-formed table row and exit 0. The Render row has a PASS or FAIL verdict based on peak RSS; the local Windows row, where memory values are `null` (R8), shows `n/a` and the verdict `N/A` (design Q3).
-- [ ] **AC18** (R22) `bash scripts/measure_cold_start.sh https://<service>.onrender.com`, run after at least 15 minutes of idle time, prints a duration in seconds and exits 0.
+  - with the spike flag on and `RERANKER_ENABLED=false`, `GET /spike` reports the commit SHA of the merged commit (amended 2026-12-17). If that spike-on run is OOM-killed or crash-loops, this check is recorded as not met, with the reason, and `SPIKE_ENABLED` is set back to `false` at once.
+- [ ] **AC17** (R21) `bash scripts/measure_rss.sh http://localhost:8000` (local, spike on) and `bash scripts/measure_rss.sh https://<service>.onrender.com` each print one well-formed table row and exit 0. The Render row (reranker off, amended 2026-12-17) has a PASS or FAIL verdict based on peak RSS, or is recorded as OOM-killed; the local Windows row, where memory values are `null` (R8), shows `n/a` and the verdict `N/A` (design Q3).
+- [ ] **AC18** (R22) `bash scripts/measure_cold_start.sh https://<service>.onrender.com`, run after at least 15 minutes of idle time with `SPIKE_ENABLED=true` and `RERANKER_ENABLED=false` (amended 2026-12-17), prints a duration in seconds and exits 0.
 - [ ] **AC19** (R23) ADR-0023 contains:
-  - the "Measurements (M0b)" table, with both reranker rows for Render and for CI
+  - the "Measurements (M0b)" table, with the three CI rows (amended 2026-12-17), the Render reranker-off row, and the Render reranker-on row marked "not run: OOM-killed in CI"
   - a cold-start median from at least 3 runs
   - both image sizes
   - a date and a SHA
-  - a decision sentence that quotes the trigger and states the outcome (Render kept, or Oracle planned)
+  - a decision sentence that quotes the trigger and states the outcome: "Oracle planned before M2" (amended 2026-12-17)
 - [ ] **AC20** (R24) The README has a deploy section listing `download_models.sh`, `measure_rss.sh` and `measure_cold_start.sh`, and `docs/04-resume-map.md` no longer shows `…` placeholders for M0b.
 - [ ] **AC21** (R25) A unit test with a DB ping that hangs shows `GET /health` returns 200, with `db` not `ok`, in under 5 seconds. `grep` finds the 3 s / 4 s values in ADR-0023.
 - [ ] **AC22** (Q7) `docs/adr/0022-*.md` no longer says "multi-arch Docker build check" and states the `linux/amd64` build and smoke test.
 - [ ] **AC23** (R19) `render.yaml` exists, declares `plan: free` and `healthCheckPath: /health`, and every secret in it uses `sync: false` with no value.
-- [ ] **AC24** (R8, R23) `app_init_seconds` measured on Render (from `/spike` with the spike on) is recorded in ADR-0023, and it is well under Render's 15-minute deploy window (a deploy whose service doesn't become healthy in that window fails). ADR-0023 notes that `app_init_seconds` is also paid on every cold start, on top of Render's wake-up time, so it is part of the cold-start figure in R22.
+- [ ] **AC24** (R8, R23) `app_init_seconds` measured on Render (from `/spike` with the spike on and the reranker off, amended 2026-12-17) is recorded in ADR-0023, and it is well under Render's 15-minute deploy window (a deploy whose service doesn't become healthy in that window fails). ADR-0023 notes that `app_init_seconds` is also paid on every cold start, on top of Render's wake-up time, so it is part of the cold-start figure in R22.
 
 ## Security, privacy and isolation
 
@@ -262,7 +262,7 @@ It's needed now because every later milestone (M2 ingestion, M3 retrieval, M6 Pr
 - **Q3** Decided: a committed `render.yaml` Blueprint (R19, AC23).
 - **Q4** Decided: yes. `langchain-groq` and `langchain-google-genai` are imported and their clients constructed, with no API call (R2, R6).
 - **Q5** Decided: a new Neon `prod` branch, separate from `dev` and `test` (R19).
-- **Q6** Decided: report only. CI fails on an OOM kill or a step error, not on the RSS threshold (R16).
+- **Q6** Decided: report only. CI fails on an OOM kill or a step error, not on the RSS threshold (R16). Amended 2026-12-17: the gate is the 2g reranker-on run; the 512 MiB runs are report-only.
 - **Q7** Decided: ADR-0022 is revised to "`linux/amd64` image build and container smoke test; `arm64` added with an Oracle switch" (AC22).
 - **Q8** Decided: run by hand at least 3 times, each after at least 16 minutes idle, recording the median, min and max plus `app_init_seconds` (R22).
 - **Q9** Decided: the DB ping is bounded at 3 s connect and 4 s overall. On a DB timeout or failure, `/health` returns HTTP 200 with the DB status in the body (`db` not `ok`), never 5xx, so Render's health check doesn't restart the service while Neon wakes. ADR-0023 is revised to match (R25, AC21).
