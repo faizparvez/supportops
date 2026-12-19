@@ -329,7 +329,7 @@ services:
       - key: DATABASE_URL         # Neon `prod` branch (Q5)
         sync: false
       - key: CORS_ORIGINS
-        value: '["http://localhost:5173"]'   # the real SPA origin arrives in M9
+        value: "[]"   # no browser origin until the real SPA origin arrives in M9 (localhost is rejected outside development)
       - key: SPIKE_ENABLED
         sync: false               # toggled in the Render dashboard while measuring (Q2)
       - key: RERANKER_ENABLED

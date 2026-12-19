@@ -14,7 +14,10 @@ Confirmed conventions (feature 01, M0b, reviewed 2026-12-19):
 Recurring issues to check first:
 - Calls made outside the guarded `run_step` wrapper (e.g. URL conversion) that can crash startup despite a "never crash" requirement.
 - Bash scripts with `set -e` and a "report-only, always exit 0" mode: commands not routed through the `fail` helper break that contract.
-- ADR drift after spec amendments: header "Revised" lines and older sentences aren't updated when the decision bullets are.
+- ADR drift after spec amendments: header "Revised" lines and older sentences aren't updated when the decision bullets are. Same for design.md code blocks (e.g. render.yaml block left stale after a fix).
+- Fixes often land in code without the regression test the review suggested; check the test exists, not just the fix.
+- Exception guards that catch one narrow class (e.g. `ArgumentError`) where `make_url` can also raise `ValueError` (bad port).
+- Diff line numbers != file line numbers: convert using the `@@ +N` hunk header before citing.
 
 **Why:** these recurred, or were narrowly missed, in M0b, and later milestones reuse the same patterns.
 **How to apply:** check these first in future reviews. See [[project-review-patterns]].
