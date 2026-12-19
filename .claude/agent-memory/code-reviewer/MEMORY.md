@@ -1,0 +1,1 @@
+- [Review patterns](project_review_patterns.md) — recurring SupportOps review issues (unguarded startup calls, report-only bash, ADR drift) and deferred-AC convention

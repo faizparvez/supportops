@@ -269,7 +269,7 @@ Example `/spike` body (values illustrative):
 - **Runtime stage.** The same base image, so the venv's interpreter path matches.
   - `WORKDIR /app`, stated explicitly in this stage (a stage's `WORKDIR` isn't inherited from the builder stage). The AC13 checks (`test ! -e .env`, `test ! -d venv`) and relative paths run from here.
   - `useradd --uid 10001 app`
-  - `COPY --from=builder --chown=app:app` for `/opt/venv` and `/app/.models`
+  - `COPY --from=builder` for `/opt/venv` and `/app/.models`, without `--chown`: root-owned and read-only to `app` (review SR1); `/home/app` is the only writable path
   - `ARG GIT_SHA` declared last, so it doesn't invalidate the cache
   - `ENV PATH=/opt/venv/bin:$PATH MODELS_DIR=/app/.models HF_HUB_OFFLINE=1 GIT_SHA=$GIT_SHA PORT=10000 PYTHONUNBUFFERED=1`
   - `USER app`, `EXPOSE 10000`

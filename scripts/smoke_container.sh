@@ -152,11 +152,14 @@ echo "app_init_seconds=$(jq -r '.app_init_seconds' <<<"$spike")"
 # The row's percentages and verdict are against Render's 512 MiB (measure_rss.sh defaults), even
 # for a run with a larger cap: the question is always "would this fit Render free?".
 threads="$(jq -r '.onnx_threads' <<<"$spike")"
-row="$(bash scripts/measure_rss.sh "$BASE_URL" "${LABEL/onnx_threads=$ONNX_THREADS/onnx_threads=$threads}")"
+# Every command from here goes through `fail` or `|| true`: under `set -e` a bare failure would
+# exit non-zero with no row, which a report-only run must never do (R16).
+row="$(bash scripts/measure_rss.sh "$BASE_URL" "${LABEL/onnx_threads=$ONNX_THREADS/onnx_threads=$threads}")" \
+  || fail "measure_rss.sh failed"
 
 # Stop first, then write the row: an OOM kill is only known once the container has stopped.
-docker stop "$NAME" > /dev/null
-oom="$(docker inspect -f '{{.State.OOMKilled}}' "$NAME")"
+docker stop "$NAME" > /dev/null || true
+oom="$(docker inspect -f '{{.State.OOMKilled}}' "$NAME")" || oom="unknown"
 echo "OOMKilled=$oom"
 if [[ "$oom" == "true" ]]; then
   summary_row "${row% |} (OOM-killed) |"

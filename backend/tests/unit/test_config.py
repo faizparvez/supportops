@@ -48,6 +48,47 @@ def test_onnx_threads_zero_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
         Settings(_env_file=None)  # type: ignore[call-arg]
 
 
+def cors_settings(app_env: str, cors_origins: list[str] | None = None) -> Settings:
+    """Settings with only APP_ENV and CORS_ORIGINS set, ignoring .env and the process env."""
+    values: dict[str, object] = {"app_env": app_env}
+    if cors_origins is not None:
+        values["cors_origins"] = cors_origins
+    return Settings(_env_file=None, **values)  # type: ignore[call-arg, arg-type]
+
+
+@pytest.fixture
+def no_cors_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("APP_ENV", "CORS_ORIGINS"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.mark.usefixtures("no_cors_env")
+def test_cors_defaults_to_vite_dev_server_in_development() -> None:
+    assert cors_settings("development").cors_origins == ["http://localhost:5173"]
+
+
+@pytest.mark.usefixtures("no_cors_env")
+def test_cors_defaults_to_no_origin_outside_development() -> None:
+    assert cors_settings("production").cors_origins == []
+
+
+@pytest.mark.usefixtures("no_cors_env")
+@pytest.mark.parametrize(
+    "origin", ["http://localhost:5173", "http://127.0.0.1:8080", "https://localhost"]
+)
+def test_localhost_cors_origin_is_rejected_in_production(origin: str) -> None:
+    """SR3: a credentialed localhost origin must not be deployable."""
+    with pytest.raises(ValidationError, match="only allowed in development"):
+        cors_settings("production", [origin])
+
+
+@pytest.mark.usefixtures("no_cors_env")
+def test_real_cors_origin_is_allowed_in_production() -> None:
+    settings = cors_settings("production", ["https://supportops.pages.dev"])
+
+    assert settings.cors_origins == ["https://supportops.pages.dev"]
+
+
 @pytest.mark.parametrize("name", SPIKE_VARS)
 def test_spike_variable_documented_in_env_example(name: str) -> None:
     text = (REPO_ROOT / ".env.example").read_text(encoding="utf-8")

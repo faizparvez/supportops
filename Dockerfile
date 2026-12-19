@@ -50,8 +50,10 @@ WORKDIR /app
 # TLDEXTRACT_CACHE (set below); without it, it warns "unable to cache" on every start.
 RUN useradd --uid 10001 --create-home --home-dir /home/app --shell /usr/sbin/nologin app
 
-COPY --from=builder --chown=app:app /opt/venv /opt/venv
-COPY --from=builder --chown=app:app /app/.models /app/.models
+# No --chown: code and models stay owned by root and world-readable, so the server (UID 10001)
+# can load them but never rewrite them. Its only writable place is /home/app (tldextract cache).
+COPY --from=builder /opt/venv /opt/venv
+COPY --from=builder /app/.models /app/.models
 
 # Declared last: a new commit SHA only changes the layers below, not the cached ones above.
 ARG GIT_SHA

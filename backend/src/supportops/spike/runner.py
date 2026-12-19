@@ -129,11 +129,15 @@ async def run_spike(settings: Settings, started_at: float) -> SpikeReport:
         "presidio_analyze",
         lambda: steps.analyze_once(_built(init["presidio"], analyzer, "presidio")),
     )
-    if settings.database_url is None:
+    database_url = settings.database_url
+    if database_url is None:
         workload["db"] = SKIPPED
     else:
-        libpq_url = to_libpq_url(settings.database_url)
-        workload["db"], _ = await run_step("db", lambda: steps.db_round_trip(libpq_url))
+        # The URL is converted inside the step: a malformed DATABASE_URL must be reported as the
+        # db step's error (R11), not raised out of the lifespan, where it would stop the app.
+        workload["db"], _ = await run_step(
+            "db", lambda: steps.db_round_trip(to_libpq_url(database_url))
+        )
 
     # 4. Startup cost as a cold start would pay it (the settle delay below is excluded).
     app_init_seconds = round(time.perf_counter() - started_at, 2)

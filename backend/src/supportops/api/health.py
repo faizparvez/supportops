@@ -28,7 +28,13 @@ class HealthResponse(BaseModel):
 
 async def check_db() -> DbStatus:
     """Report whether the database answers, without leaking error details to the client."""
-    engine = get_engine()
+    try:
+        # Building the engine parses DATABASE_URL, so a malformed URL raises here: it must be
+        # a "db": "error", not a 500 (Render would mark the whole service down).
+        engine = get_engine()
+    except Exception:
+        logger.exception("Health check: could not create the database engine")
+        return "error"
     if engine is None:
         return "not_configured"
     try:

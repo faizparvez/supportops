@@ -14,6 +14,7 @@ from httpx import ASGITransport, AsyncClient
 
 from supportops.api import health
 from supportops.config import Settings
+from supportops.db import engine as engine_module
 from supportops.main import create_app
 from supportops.spike import runner, steps
 
@@ -131,6 +132,38 @@ async def test_spike_step_error_is_sanitised(
     assert "secret@db.example" not in spike.text
     assert health_response.status_code == 200
     assert "postgresql://user:secret@db.example/x" in caplog.text
+
+
+async def test_malformed_database_url_is_a_db_step_error(
+    calls: Counter[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R11: an unparseable DATABASE_URL is the db step's error, and the app still serves.
+
+    /health uses the real check_db here (not the fake), so it parses the same bad URL.
+    """
+    settings = spike_settings(database_url="not a url")
+    monkeypatch.setattr(engine_module, "get_settings", lambda: settings)
+    engine_module.get_engine.cache_clear()
+    app = create_app(settings)
+
+    try:
+        async with (
+            app.router.lifespan_context(app),
+            AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c,
+        ):
+            spike = await c.get("/spike")
+            health_response = await c.get("/health")
+    finally:
+        engine_module.get_engine.cache_clear()
+
+    assert spike.status_code == 200
+    db_step = spike.json()["steps"]["db"]
+    assert db_step["status"] == "error"
+    assert db_step["error"] == "ArgumentError"  # class name only (R11)
+    assert "not a url" not in spike.text
+    assert calls["db_round_trip"] == 0
+    assert health_response.status_code == 200
+    assert health_response.json() == {"status": "ok", "db": "error"}
 
 
 async def test_spike_report_is_cached(calls: Counter[str]) -> None:
