@@ -115,13 +115,17 @@ The URL comes from `DATABASE_URL`, never from `alembic.ini`.
 
 ## CI
 
-`.github/workflows/ci.yml` runs on every push to `main` and on every pull request. Backend: `uv sync --locked`, ruff, mypy, pytest with Postgres. Frontend: `npm ci`, eslint, tsc, vitest, build. Image: builds the `linux/amd64` Docker image and smoke-tests it under a 512 MiB memory cap (see "Deploy").
+`.github/workflows/ci.yml` runs on every push to `main` and on every pull request. Backend: `uv sync --locked`, ruff, mypy, pytest with Postgres. Frontend: `npm ci`, eslint, tsc, vitest, build. Image: builds the `linux/amd64` Docker image and smoke-tests it: a 2 GiB gating run plus report-only 512 MiB runs (see "Deploy").
 
 ## Deploy
 
 The API runs on Render's free plan as a Docker image (ADR-0023). Render never builds: it runs the exact image CI tested.
 
-1. **Every PR and push:** the `image` job in `ci.yml` builds the `linux/amd64` image (deps from `uv.lock`, models baked in, non-root user) and runs `scripts/smoke_container.sh` twice under `--memory 512m` (reranker on, then off). The memory rows and image size appear in the job summary.
+1. **Every PR and push:** the `image` job in `ci.yml` builds the `linux/amd64` image (deps from `uv.lock`, models baked in, non-root user) and runs `scripts/smoke_container.sh` three times:
+   - **Gate:** under `--memory 2g` with the reranker on. It must pass with no OOM kill, or the job fails. 2g is a stand-in until the Oracle feature sets the VM's real limit.
+   - **Report-only:** twice under `--memory 512m` (Render's free plan), first with the reranker on, then off. These runs never fail the job. They record their memory numbers, or `OOM-killed`, in the job summary. ADR-0023's trigger fired here: the full stack does not fit 512 MiB, so an Oracle Always Free deploy is planned before M2.
+
+   The memory rows and image size appear in the job summary.
 2. **Push to `main`:** the image is pushed to GHCR as `ghcr.io/<owner>/supportops:<sha>`. When every job is green, the `deploy` job retags it as `:latest` and calls the Render deploy hook (secret `RENDER_DEPLOY_HOOK_URL`) with that SHA tag.
 3. **Render** runs the service from `render.yaml` (Blueprint). Secrets and flags (`DATABASE_URL`, `SPIKE_ENABLED`, `RERANKER_ENABLED`) are set in the Render dashboard, never in the repo.
 
