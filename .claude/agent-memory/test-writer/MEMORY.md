@@ -1,0 +1,1 @@
+- [Test patterns and coverage](project_test_patterns.md) — fixtures/patterns for spike, lifespan, bash-script and doc-check tests; spec 01 file map

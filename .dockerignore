@@ -1,0 +1,13 @@
+# Allowlist: ignore everything, then let in only what the Dockerfile copies.
+# This keeps .env*, venv/, .venv/, .models/, node_modules/, frontend/, docs/ and caches out of the
+# build context, including any file added to the repo later.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!backend/src/**
+!scripts/download_models.sh
+
+# Re-exclude caches that the backend/src allowlist would otherwise let in.
+**/__pycache__
+**/*.py[cod]

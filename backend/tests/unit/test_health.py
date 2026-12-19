@@ -1,4 +1,5 @@
 import asyncio
+import time
 from collections.abc import AsyncIterator
 
 import pytest
@@ -44,6 +45,26 @@ async def test_check_db_reports_error_when_ping_hangs(monkeypatch: pytest.Monkey
     monkeypatch.setattr(health, "PING_TIMEOUT_SECONDS", 0.05)
 
     assert await health.check_db() == "error"
+
+
+async def test_health_answers_within_5s_when_db_hangs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """R25: Render's health check gives up after 5 s, so a hung DB must not hold /health."""
+
+    async def hanging_ping(_engine: object) -> None:
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(health, "get_engine", lambda: object())
+    monkeypatch.setattr(health, "ping", hanging_ping)
+    app = create_app()  # real check_db, no dependency override
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        started = time.perf_counter()
+        response = await c.get("/health")
+        elapsed = time.perf_counter() - started
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok", "db": "error"}
+    assert elapsed < 5
 
 
 async def test_check_db_reports_error_when_ping_fails(monkeypatch: pytest.MonkeyPatch) -> None:
