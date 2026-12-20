@@ -4,6 +4,9 @@ import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 
+// The API as uvicorn serves it. Not "localhost", which can resolve to IPv6 on Windows.
+const API = 'http://127.0.0.1:8000'
+
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [react(), tailwindcss()],
@@ -12,10 +15,11 @@ export default defineConfig({
   },
   server: {
     port: 5173,
-    strictPort: true, // CORS on the API allows exactly this origin
+    strictPort: true, // fail instead of moving to a port the docs don't mention
+    // The browser sees one origin, so the SameSite=Lax session cookie just works (ADR-0024).
+    // These match by prefix, which is why the SPA's own pages live under /app.
+    proxy: { '/auth': API, '/demo': API, '/orders': API, '/health': API },
   },
-  // Vite reads VITE_* variables from the repo-root .env, same file the backend uses.
-  envDir: '..',
   test: {
     environment: 'jsdom',
     globals: true,

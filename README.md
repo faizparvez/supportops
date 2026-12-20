@@ -7,7 +7,7 @@ A multi-tenant AI customer-support platform (portfolio demo). Businesses upload 
 - Roadmap: [`docs/02-roadmap.md`](docs/02-roadmap.md)
 - Decisions (ADRs): [`docs/adr/`](docs/adr/README.md)
 
-**Status:** M0a (scaffold + CI). The API serves `GET /health`; the SPA shows API and database status.
+**Status:** M1 (auth, tenants and tenant isolation). Enter the Veloura Outfitters demo with one click, as a customer with a private copy of the sample orders or as an admin.
 
 ## Repository layout
 
@@ -47,9 +47,36 @@ uv sync
 # 3. Frontend dependencies
 (cd frontend && npm install)
 
-# 4. Local config. Fill in the Neon URLs if you have them; blank is fine for now.
+# 4. Local config. Blank database URLs are fine: the API starts, but login gives 503.
 cp .env.example .env
 ```
+
+### Database setup
+
+There are two roles, so that row-level security (RLS) protects the running API:
+
+| Setting | Role | Used by |
+|---|---|---|
+| `DATABASE_URL` | Owner (Neon's default role) | Migrations and the seeder |
+| `APP_DATABASE_URL` | `supportops_app`, which can't bypass RLS | The API. It never falls back to `DATABASE_URL` |
+
+On the Neon `dev` branch, and again on `test`:
+
+1. In Neon's SQL editor, create the app role. Use SQL, not the Console's "Add role": Console roles can bypass RLS, and the migration refuses to run with one.
+   ```sql
+   CREATE ROLE supportops_app LOGIN PASSWORD '<long random password>'
+     NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
+   ```
+2. In `.env`, set the direct (not pooled) URLs: `DATABASE_URL` and `APP_DATABASE_URL` for `dev`, `TEST_DATABASE_URL` and `TEST_APP_DATABASE_URL` for `test`.
+
+Then set `JWT_SECRET`, `IP_HASH_SECRET` and `SEED_ADMIN_PASSWORD` in `.env` (`.env.example` shows how to generate them), and fill `dev`:
+
+```bash
+venv/Scripts/python -m alembic -c backend/alembic.ini upgrade head   # tables, policies, grants
+venv/Scripts/python -m supportops.seed                               # sample tenants, users, orders
+```
+
+You can run the seeder again at any time. It moves the sample dates to today and leaves demo customers alone.
 
 No need to activate the venv. Call its interpreter directly: `venv/Scripts/python` on Windows, `venv/bin/python` on Linux/macOS.
 
@@ -67,7 +94,9 @@ venv/Scripts/python -m uvicorn supportops.main:app --reload --reload-dir backend
 cd frontend && npm run dev
 ```
 
-Check the API with `curl localhost:8000/health`. It returns `{"status":"ok","db":"ok"}`. The `db` field is `"not_configured"` while `DATABASE_URL` is blank, and `"error"` if the database can't be reached within ~5 s.
+Open <http://localhost:5173>. The Vite dev server forwards API paths to port 8000, so the browser sees a single origin, as it will in production (ADR-0024).
+
+Check the API with `curl localhost:8000/health`. It returns `{"status":"ok","db":"ok"}`. The `db` field is `"not_configured"` while `APP_DATABASE_URL` is blank, and `"error"` if the database can't be reached within ~5 s.
 
 ## Test and lint
 
@@ -86,7 +115,7 @@ venv/Scripts/python -m mypy                      # types (strict)
 cd frontend && npm run lint && npm run typecheck && npm test
 ```
 
-**Integration tests** (`backend/tests/integration/`) need a real Postgres. They run when `TEST_DATABASE_URL` is set. Point it at the Neon **`test`** branch, never `dev`, because the tests migrate down and up. Without it they are skipped. CI always runs them, against a `pgvector/pgvector:pg17` service container.
+**Integration tests** (`backend/tests/integration/`) need a real Postgres. They run when `TEST_DATABASE_URL` and `TEST_APP_DATABASE_URL` are set. Point both at the Neon **`test`** branch, never `dev`, because the tests migrate down and up and empty the tables. Without them they are skipped. CI always runs them, against a `pgvector/pgvector:pg17` service container, plus a few that need a superuser. CI also counts rows that crossed a tenant boundary and fails unless the count is 0.
 
 ## Database migrations
 
@@ -116,7 +145,7 @@ The URL comes from `DATABASE_URL`, never from `alembic.ini`.
 
 ## CI
 
-`.github/workflows/ci.yml` runs on every push to `main` and on every pull request. Backend: `uv sync --locked`, ruff, mypy, pytest with Postgres. Frontend: `npm ci`, eslint, tsc, vitest, build. Image: builds the `linux/amd64` Docker image and smoke-tests it: a 2 GiB gating run plus report-only 512 MiB runs (see "Deploy").
+`.github/workflows/ci.yml` runs on every push to `main` and on every pull request. Backend: `uv sync --locked`, ruff, mypy, pytest with Postgres, and the cross-tenant leak count. Frontend: `npm ci`, eslint, tsc, vitest, build. Image: builds the `linux/amd64` Docker image and smoke-tests it: a 2 GiB gating run plus report-only 512 MiB runs (see "Deploy").
 
 ## Deploy
 
@@ -128,7 +157,7 @@ The API runs on Render's free plan as a Docker image (ADR-0023). Render never bu
 
    The memory rows and image size appear in the job summary.
 2. **Push to `main`:** the image is pushed to GHCR as `ghcr.io/<owner>/supportops:<sha>`. When every job is green, the `deploy` job retags it as `:latest` and calls the Render deploy hook (secret `RENDER_DEPLOY_HOOK_URL`) with that SHA tag.
-3. **Render** runs the service from `render.yaml` (Blueprint). Secrets and flags (`DATABASE_URL`, `SPIKE_ENABLED`, `RERANKER_ENABLED`) are set in the Render dashboard, never in the repo.
+3. **Render** runs the service from `render.yaml` (Blueprint). Secrets and flags (`JWT_SECRET`, `IP_HASH_SECRET`, `SPIKE_ENABLED`, `RERANKER_ENABLED`) are set in the Render dashboard, never in the repo. Set the two secrets **before** deploying: outside development the API refuses to start without them. Render has no database URL for now, so `/health` says `not_configured` and login gives 503.
 
 One-time setup after the first `main` run: in GitHub → Packages, set the `supportops` package to **public** (GHCR packages start private and Render pulls without credentials). Then create the service from the Blueprint, set the env vars, and save its deploy hook URL as the `RENDER_DEPLOY_HOOK_URL` Actions secret.
 
@@ -142,3 +171,25 @@ bash scripts/measure_cold_start.sh <base-url>      # seconds until /health answe
 ```
 
 `measure_rss.sh` needs the memory spike on (`SPIKE_ENABLED=true`): locally, start the API with `SPIKE_ENABLED=true` and no `--reload`. On Windows the memory fields print `n/a` (no `/proc`); real numbers come from CI and Render.
+
+## Production database setup
+
+Done once, as part of the Oracle deploy. Until then the `prod` branch stays empty.
+
+1. **Create the app role** on the `prod` branch, in Neon's SQL editor, with its own password. It must exist before the migration, which checks that it can't bypass RLS.
+   ```sql
+   CREATE ROLE supportops_app LOGIN PASSWORD '<long random password>'
+     NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
+   ```
+2. **Migrate and seed** from your machine. Real environment variables override `.env`, so this shell, and only this one, points at `prod`. `read -rs` keeps the values off the screen and out of the shell history.
+   ```bash
+   export APP_ENV=production CORS_ORIGINS='[]'
+   read -rs -p "Owner URL of prod: " DATABASE_URL && export DATABASE_URL
+   read -rs -p "Upload admin password (20+ characters): " SEED_ADMIN_PASSWORD && export SEED_ADMIN_PASSWORD
+
+   venv/Scripts/python -m alembic -c backend/alembic.ini upgrade head
+   venv/Scripts/python -m supportops.seed
+   ```
+   Both commands load the same settings as the API. With `APP_ENV=production` they therefore also need `JWT_SECRET` and `IP_HASH_SECRET` (at least 32 bytes each), from `.env` or the environment, although they don't use them.
+3. **Configure the host:** `APP_ENV=production`, `APP_DATABASE_URL` (the `supportops_app` URL), and new values for `JWT_SECRET` and `IP_HASH_SECRET`. Never give the host `DATABASE_URL`. Set `TRUSTED_PROXY_COUNT` to the number of proxies in front of the API, or every visitor shares one demo limit.
+4. **Check:** `/health` says `"db":"ok"`, and "Try as customer" shows the sample orders. Close the shell from step 2.

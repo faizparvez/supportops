@@ -26,7 +26,7 @@ AC20: test_readme_deploy_section_lists_scripts, test_resume_map_m0b_rows_have_no
 R24:  test_readme_deploy_section_describes_2g_gate_and_report_only_smokes
 AC21: test_adr0023_records_health_timeouts
 AC22: test_adr0022_describes_amd64_build_not_multi_arch
-AC23: test_render_yaml_declares_service_settings, test_render_yaml_database_url_is_secret
+AC23: test_render_yaml_declares_service_settings, test_render_yaml_contains_no_dsn
 AC24: test_adr0023_notes_app_init_is_part_of_cold_start,
       test_adr0023_render_app_init_seconds_recorded
 """
@@ -426,18 +426,14 @@ def test_render_yaml_declares_service_settings() -> None:
     assert re.search(r"^\s+plan:\s*free\s*$", text, flags=re.MULTILINE)
     assert re.search(r"^\s+healthCheckPath:\s*/health\s*$", text, flags=re.MULTILINE)
     assert re.search(r"key:\s*APP_ENV\s*\n\s+value:\s*production", text)
-    for key in ("CORS_ORIGINS", "SPIKE_ENABLED", "RERANKER_ENABLED", "DATABASE_URL"):
+    for key in ("CORS_ORIGINS", "SPIKE_ENABLED", "RERANKER_ENABLED"):
         assert re.search(rf"- key:\s*{key}\b", text), f"{key} not declared"
 
 
 # AC23 (R19, R20: the DSN never enters the repo)
-def test_render_yaml_database_url_is_secret() -> None:
+def test_render_yaml_contains_no_dsn() -> None:
     text = render_yaml()
-    block = re.search(r"- key:\s*DATABASE_URL[^\n]*\n((?:\s{8,}[^\n]*\n?)*)", text)
 
-    assert block
-    assert "sync: false" in block.group(1)
-    assert "value:" not in block.group(1)
     assert not re.search(r"postgres(ql)?(\+\w+)?://", text), "a DSN is committed in render.yaml"
     assert "neon.tech" not in text
 

@@ -5,6 +5,10 @@ Plain-text checks only, so they run without a database.
 AC28 (R37): test_adr0024_records_same_origin_lax_and_csrf, test_adr0024_names_the_lines_it_changes,
             test_adr_index_lists_0024, test_changed_adrs_have_an_m1_revised_note
 AC29 (R39): test_every_setting_is_named_in_env_example, test_backend_never_reads_os_environ
+AC28 (R38): test_roadmap_has_conversations_and_messages_in_m3
+AC27 (R36): test_frontend_has_no_hardcoded_api_origin
+AC36 (R46): test_render_yaml_declares_both_secrets_without_values,
+            test_render_yaml_has_no_database_url, test_readme_explains_the_production_database
 R12: test_set_config_is_only_in_the_session_module, test_tenant_context_is_never_session_level
 """
 
@@ -127,3 +131,66 @@ def test_tenant_context_is_never_session_level() -> None:
     assert calls and all(re.search(r",\s*true\s*$", call) for call in calls), calls
     for name, text in sources.items():
         assert not re.search(r"\bSET\s+(SESSION|ROLE|app\.)", text, re.IGNORECASE), name
+
+
+# ---------- SPA (AC27, R36) ----------
+
+
+# AC27 (relative URLs only: an absolute one would be cross-origin and lose the Lax cookie)
+def test_frontend_has_no_hardcoded_api_origin() -> None:
+    sources = [
+        p for p in (REPO_ROOT / "frontend" / "src").rglob("*") if p.suffix in {".ts", ".tsx"}
+    ]
+    assert sources
+
+    hits = [
+        path.relative_to(REPO_ROOT).as_posix()
+        for path in sources
+        if re.search(r"https?://|VITE_API_URL", path.read_text(encoding="utf-8"))
+    ]
+    assert hits == []
+
+
+# ---------- Render (AC36, R46) ----------
+
+
+# AC36
+@pytest.mark.parametrize("name", ["JWT_SECRET", "IP_HASH_SECRET"])
+def test_render_yaml_declares_both_secrets_without_values(name: str) -> None:
+    entry = re.search(rf"- key: {name}\b.*\n((?: {{8}}.*\n?)+)", read("render.yaml"))
+
+    assert entry, f"{name} is not declared"
+    assert entry.group(1).split("#")[0].strip() == "sync: false"
+
+
+# AC36 (Render has no database until the Oracle deploy, and the API never gets the owner URL)
+def test_render_yaml_has_no_database_url() -> None:
+    assert not re.search(r"key:\s*\w*DATABASE_URL", read("render.yaml"))
+
+
+# ---------- Roadmap and README (AC28, AC36, R38) ----------
+
+
+def milestone(number: str) -> str:
+    """One milestone's section of the roadmap."""
+    text = read("docs/02-roadmap.md")
+    start = text.index(f"## {number}: ")
+    return text[start : text.index("\n## ", start)]
+
+
+# AC28
+def test_roadmap_has_conversations_and_messages_in_m3() -> None:
+    migrations = re.compile(r"[Mm]igrations? for .*`conversations`.*`messages`")
+
+    assert migrations.search(milestone("M3"))
+    assert not migrations.search(milestone("M1"))
+
+
+# AC36
+def test_readme_explains_the_production_database() -> None:
+    text = read("README.md")
+    section = text[text.index("## Production database setup") :]
+
+    steps = ["CREATE ROLE supportops_app", "alembic", "supportops.seed"]
+    positions = [section.index(step) for step in steps]
+    assert positions == sorted(positions), "role first, then tables, then data"

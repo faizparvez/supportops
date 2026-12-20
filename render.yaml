@@ -13,10 +13,14 @@ services:
     envVars:
       - key: APP_ENV
         value: production
-      - key: DATABASE_URL # Neon prod branch
+      # No database URL: Render runs without one until the Oracle deploy (README, "Production
+      # database setup"). The API doesn't start without these two, at least 32 bytes each.
+      - key: JWT_SECRET # signs session cookies and CSRF tokens
+        sync: false
+      - key: IP_HASH_SECRET # keys the hash of client IPs
         sync: false
       - key: CORS_ORIGINS
-        value: "[]" # no browser origin until the real SPA origin arrives in M9
+        value: "[]" # none needed: the SPA will share the API's origin (ADR-0024)
       - key: SPIKE_ENABLED # toggled in the dashboard while measuring
         sync: false
       - key: RERANKER_ENABLED

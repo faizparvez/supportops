@@ -1,6 +1,6 @@
 # 01: Architecture
 
-- **Status:** Approved 2026-11-28 (plan 02). Not yet implemented; paths are planned.
+- **Status:** Approved 2026-11-28 (plan 02). Implemented up to M1; later paths are planned.
 - **Sources of truth:** `docs/00-product-brief.md` (what), `docs/adr/` (why each choice). If this document and an ADR disagree, the ADR wins and this document is fixed.
 
 Constraint risks are marked **⚠ Constraint risk:** throughout. They are collected in §7.
@@ -10,7 +10,7 @@ Constraint risks are marked **⚠ Constraint risk:** throughout. They are collec
 ```mermaid
 flowchart LR
     subgraph Browser
-        SPA[Vite + React SPA<br/>Cloudflare Pages]
+        SPA[Vite + React SPA<br/>served by FastAPI, one origin]
     end
     subgraph API["FastAPI container (Render free, amd64)"]
         R[API routers<br/>auth, chat, docs, admin]
@@ -53,12 +53,12 @@ flowchart LR
 |---|---|---|
 | SPA | Customer chat (SSE via `fetch` + `ReadableStream`), suggested questions, admin dashboard, "waking up" banner | 0003, 0014 |
 | API routers | HTTP surface; every route gets a `Principal` from the auth dependency | 0002, 0012 |
-| Auth | argon2 passwords, HS256 JWT in httpOnly cookie, CSRF token, role dependencies, one-click demo login | 0012 |
+| Auth | argon2 passwords, HS256 JWT in an httpOnly `SameSite=Lax` cookie, CSRF token bound to the session, role dependencies, one-click demo login | 0012, 0024 |
 | Graph runner | Builds and runs the LangGraph `StateGraph`; the **only** module that touches the checkpointer; takes an `OwnedConversation`, never a raw ID | 0011 |
 | Retrieval | `hybrid_search` (vector top-k + full-text top-k, fused with RRF), optional cross-encoder rerank 20 → 5, wrapped as a LangChain `BaseRetriever` | 0005, 0009, 0010 |
 | Guardrails | Prompt Guard 2 (Groq), Presidio masking, deterministic output checks, Postgres rate limits | 0015–0018 |
 | LLM wrapper | `llm.get_model(role)` for roles `router`, `answer`, `judge`; Groq primary with Gemini fallback; reserves token budget before each call, reconciles after; writes `llm_calls` | 0007, 0008, 0018 |
-| Job worker | `SKIP LOCKED` claim, lease + heartbeat, reaper, fenced completion; runs ingestion, checkpoint pruning, demo-user cleanup | 0006 |
+| Job worker | `SKIP LOCKED` claim, lease + heartbeat, reaper, fenced completion; runs ingestion, checkpoint pruning, demo-user cleanup (a lifespan task in `demo/cleanup.py` until M2) | 0006 |
 | Neon Postgres | Everything: relational data, vectors, checkpoints, jobs, counters | 0004, 0013 |
 | Langfuse | Developer traces. The admin dashboard never reads it | 0019 |
 
@@ -88,7 +88,7 @@ docs/
 
 ## 2. Data model
 
-Every tenant-owned table has `tenant_id uuid NOT NULL`, `ENABLE` + `FORCE ROW LEVEL SECURITY`, the policy `tenant_id = current_setting('app.tenant_id')::uuid`, and indexes that lead on `tenant_id` (ADR-0013). A test asserts this for every table that has a `tenant_id` column.
+Every tenant-owned table has `tenant_id uuid NOT NULL`, `ENABLE` + `FORCE ROW LEVEL SECURITY`, the policy `tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid`, and indexes that lead on `tenant_id` (ADR-0013). With the setting missing or empty, the policy matches no row instead of raising an error. A test asserts this for every table that has a `tenant_id` column.
 
 ```mermaid
 erDiagram
@@ -109,7 +109,7 @@ erDiagram
 | Table | Key columns | Notes |
 |---|---|---|
 | `tenants` | `id`, `name`, `slug`, `settings jsonb` | Not RLS-scoped (looked up by slug at login). Two rows: Veloura Outfitters, the PM-app tenant |
-| `users` | `id`, `tenant_id`, `email`, `password_hash`, `role` (`admin`\|`customer`), `is_demo`, `expires_at` | `expires_at` is set for ephemeral demo customers (§4.3) |
+| `users` | `id`, `tenant_id`, `email`, `password_hash`, `role` (`admin`\|`customer`), `is_demo`, `can_upload`, `expires_at`, `ip_hash`, `created_at` | `expires_at` and `ip_hash` are set only for ephemeral demo customers (§4.3). `ip_hash` is a keyed hash, never the raw IP. `can_upload` is read on every upload request |
 | `documents` | `id`, `tenant_id`, `title`, `source_type` (`pdf`\|`md`\|`url`), `source_uri`, `status` (`queued`\|`processing`\|`indexed`\|`failed`), `progress jsonb` (windows scanned / total), `error`, `uploaded_by` | Status mirrors the job state one-to-one (ADR-0006) |
 | `chunks` | `id`, `tenant_id`, `document_id`, `ordinal`, `text`, `embedding vector(384)`, `embedding_model`, `tsv tsvector`, `metadata jsonb` (page, heading path), `quarantined bool`, `guard_score` | HNSW index on `embedding`, GIN on `tsv`. Queries refuse to mix `embedding_model`. Quarantined chunks are never retrieved |
 | `conversations` | `id` (= LangGraph `thread_id`, random UUID), `tenant_id`, `customer_id`, `status` (`active`\|`awaiting_approval`\|`escalated`\|`closed`), `intent_last`, `created_at`, `updated_at` | RLS-covered anchor for the ownership guard |
@@ -263,7 +263,7 @@ The graph runner's functions accept only `OwnedConversation`. A lint/test rule f
 - **One-click "Try as customer"** creates a fresh `users` row in Veloura (`role = customer`, `is_demo = true`, `expires_at = now() + 24h`) and **copies the sample order set** to that user, with dates relative to now. It then issues the JWT. Visitors therefore never share orders, conversations, refunds or tickets.
 - **One-click "Try as admin"** logs into a demo admin for Veloura with `can_upload = false`. Upload routes check this flag in code and return 403. The demo admin sees the approvals queue and conversations of the Veloura tenant (that is what an admin does), but visitor messages are PII-masked from M6.
 - **TTL cleanup:** a periodic job deletes expired demo users and everything they own (conversations, checkpoints via the guard, messages, orders, refunds, approvals, tickets, tool calls).
-- **Limits:** per-IP cap on demo-user creation per hour, plus the per-user token budget (ADR-0018).
+- **Limits:** per-IP cap on demo-user creation per hour (counted on `users.ip_hash`), plus the per-user token budget (ADR-0018).
 
 ### 4.4 Where raw vs masked text lives
 
