@@ -136,7 +136,7 @@ async def run_spike(settings: Settings, started_at: float) -> SpikeReport:
         # The URL is converted inside the step: a malformed URL must be reported as the
         # db step's error (R11), not raised out of the lifespan, where it would stop the app.
         workload["db"], _ = await run_step(
-            "db", lambda: steps.db_round_trip(to_libpq_url(database_url))
+            "db", lambda: steps.db_round_trip(to_libpq_url(database_url.get_secret_value()))
         )
 
     # 4. Startup cost as a cold start would pay it (the settle delay below is excluded).

@@ -36,7 +36,9 @@ def main(settings: Settings | None = None) -> int:
         )
         return 1
     # psycopg's async mode needs a selector loop on Windows.
-    asyncio.run(_run(settings.database_url, password), loop_factory=selector_loop)
+    asyncio.run(
+        _run(settings.database_url.get_secret_value(), password), loop_factory=selector_loop
+    )
     print("Seeded the sample tenants.")
     return 0
 

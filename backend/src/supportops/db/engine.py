@@ -53,7 +53,7 @@ def open_database(settings: Settings) -> Database:
     if settings.app_database_url is None:
         return Database(engine=None)
     try:
-        return Database(engine=build_engine(settings.app_database_url))
+        return Database(engine=build_engine(settings.app_database_url.get_secret_value()))
     except Exception as exc:
         # Class name only: SQLAlchemy puts the URL it couldn't parse in the message.
         logger.error("APP_DATABASE_URL can't be used: %s", type(exc).__name__)

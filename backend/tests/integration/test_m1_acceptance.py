@@ -25,6 +25,7 @@ import psycopg
 import pytest
 from fastapi import APIRouter, Depends, FastAPI
 from httpx import AsyncClient, Response
+from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from support.api import api_client, csrf_headers, session_token, use_session
@@ -156,7 +157,7 @@ def cookies_set_by(response: Response) -> dict[str, Morsel[str]]:
     ("app_env", "secure"), [("production", True), ("test", True), ("development", False)]
 )
 async def test_login_responses_set_safe_cookies_and_never_show_the_token(
-    app_env: str, secure: bool, app_database_url: str, seed_database: SeedDatabase
+    app_env: str, secure: bool, app_database_url: SecretStr, seed_database: SeedDatabase
 ) -> None:
     await seed_database()
     app = create_app(make_settings(app_env=app_env, app_database_url=app_database_url))
@@ -294,7 +295,7 @@ def demo_row_ids(conn: psycopg.Connection) -> set[UUID]:
 # AC18 (untouched means every column of the user, orders and items, not only that they exist)
 async def test_reseeding_leaves_every_demo_row_unchanged(
     api_app: FastAPI,
-    database_url: str,
+    database_url: SecretStr,
     seed_database: SeedDatabase,
     owner_conn: psycopg.Connection,
 ) -> None:
@@ -305,7 +306,7 @@ async def test_reseeding_leaves_every_demo_row_unchanged(
     assert len(ids) > 50, "one user, 25 to 35 orders, and at least one item each"
     before = snapshot(owner_conn, VELOURA.id)
 
-    engine = build_engine(database_url)
+    engine = build_engine(database_url.get_secret_value())
     try:
         await seed(engine, admin_password=SEED_PASSWORD, now=datetime.now(UTC))
     finally:
@@ -317,7 +318,7 @@ async def test_reseeding_leaves_every_demo_row_unchanged(
 
 # AC34 (a refused run must not damage a good seed either; 20 characters is the first length allowed)
 def test_short_password_leaves_an_existing_seed_unchanged(
-    database_url: str, owner_conn: psycopg.Connection
+    database_url: SecretStr, owner_conn: psycopg.Connection
 ) -> None:
     empty_database(owner_conn)
 

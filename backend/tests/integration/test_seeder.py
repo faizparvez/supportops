@@ -7,6 +7,7 @@ from uuid import UUID
 
 import psycopg
 import pytest
+from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from support.settings import make_settings
@@ -31,12 +32,12 @@ NEW_PASSWORD = "rotated-admin-password-456"  # noqa: S105
 
 # AC18, R25
 async def test_seeding_twice_refreshes_dates_without_duplicates(
-    database_url: str, owner_conn: psycopg.Connection
+    database_url: SecretStr, owner_conn: psycopg.Connection
 ) -> None:
     empty_database(owner_conn)
     first, second = datetime.now(UTC) - timedelta(days=3), datetime.now(UTC)
     sample_id = VELOURA.user_id(VELOURA.users[0])
-    engine = build_engine(database_url)
+    engine = build_engine(database_url.get_secret_value())
     try:
         await seed(engine, admin_password=PASSWORD, now=first)
         after_first = count_rows(owner_conn)
@@ -101,7 +102,7 @@ async def orders_of(engine: AsyncEngine, customer_id: UUID) -> list[Order]:
 @pytest.mark.parametrize("password", [None, "nineteen-chars-long"])
 def test_a_missing_or_short_password_writes_nothing(
     password: str | None,
-    database_url: str,
+    database_url: SecretStr,
     owner_conn: psycopg.Connection,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -123,7 +124,7 @@ def test_a_missing_owner_url_is_explained(capsys: pytest.CaptureFixture[str]) ->
 
 # R23, R25
 def test_the_command_seeds_both_tenants(
-    database_url: str, owner_conn: psycopg.Connection, capsys: pytest.CaptureFixture[str]
+    database_url: SecretStr, owner_conn: psycopg.Connection, capsys: pytest.CaptureFixture[str]
 ) -> None:
     empty_database(owner_conn)
 

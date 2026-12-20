@@ -31,7 +31,7 @@ def database_url() -> str:
     url = get_settings().database_url
     if url is None:
         raise RuntimeError("DATABASE_URL is not set; see .env.example")
-    return url
+    return url.get_secret_value()
 
 
 def run_migrations_offline() -> None:

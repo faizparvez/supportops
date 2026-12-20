@@ -7,6 +7,7 @@ import psycopg
 import pytest
 from alembic import command
 from alembic.config import Config
+from pydantic import SecretStr
 from sqlalchemy.exc import DBAPIError
 
 from supportops.db.engine import to_libpq_url
@@ -50,9 +51,9 @@ def test_app_role_owns_no_table(app_conn: psycopg.Connection) -> None:
 
 
 @contextmanager
-def broken_role(superuser_url: str, break_sql: str, restore_sql: str) -> Iterator[None]:
+def broken_role(superuser_url: SecretStr, break_sql: str, restore_sql: str) -> Iterator[None]:
     """Damage the app role for one migration run, and always put it back."""
-    with psycopg.connect(to_libpq_url(superuser_url), autocommit=True) as conn:
+    with psycopg.connect(to_libpq_url(superuser_url.get_secret_value()), autocommit=True) as conn:
         conn.execute(break_sql)  # type: ignore[call-overload]
         try:
             yield
@@ -83,8 +84,8 @@ def broken_role(superuser_url: str, break_sql: str, restore_sql: str) -> Iterato
     ids=["missing", "bypassrls", "member-of-superuser"],
 )
 def test_migration_refuses_an_unsafe_app_role(
-    superuser_database_url: str,
-    database_url: str,
+    superuser_database_url: SecretStr,
+    database_url: SecretStr,
     alembic_config: Config,
     break_sql: str,
     restore_sql: str,

@@ -11,6 +11,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from fastapi import FastAPI
+from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from support.leaks import LeakCounter
@@ -26,8 +27,11 @@ from supportops.seed.seeder import seed
 # over the dev URLs in .env. An unset test URL becomes blank, never the dev one, so the tests
 # that need it skip.
 _from_env = Settings()
-os.environ["DATABASE_URL"] = _from_env.test_database_url or ""
-os.environ["APP_DATABASE_URL"] = _from_env.test_app_database_url or ""
+for _name, _url in (
+    ("DATABASE_URL", _from_env.test_database_url),
+    ("APP_DATABASE_URL", _from_env.test_app_database_url),
+):
+    os.environ[_name] = _url.get_secret_value() if _url else ""
 os.environ["JWT_SECRET"] = TEST_JWT_SECRET
 os.environ["IP_HASH_SECRET"] = TEST_IP_HASH_SECRET
 get_settings.cache_clear()
@@ -57,8 +61,11 @@ def leak_counter() -> LeakCounter:
 
 
 @pytest.fixture(scope="session")
-def database_url() -> str:
-    """Owner URL of the test database; skips the test when TEST_DATABASE_URL is not set."""
+def database_url() -> SecretStr:
+    """Owner URL of the test database; skips the test when TEST_DATABASE_URL is not set.
+
+    The URL fixtures return SecretStr because pytest prints a failing test's arguments.
+    """
     url = get_settings().database_url
     if url is None:
         pytest.skip("TEST_DATABASE_URL not set (CI sets it; locally use the Neon test branch)")
@@ -66,7 +73,7 @@ def database_url() -> str:
 
 
 @pytest.fixture(scope="session")
-def app_database_url() -> str:
+def app_database_url() -> SecretStr:
     """App-role URL of the test database: the role RLS applies to, and the only one the API uses."""
     url = get_settings().app_database_url
     if url is None:
@@ -75,7 +82,7 @@ def app_database_url() -> str:
 
 
 @pytest.fixture(scope="session")
-def superuser_database_url() -> str:
+def superuser_database_url() -> SecretStr:
     """Superuser URL, CI only: Neon gives no superuser, so these tests skip locally."""
     url = get_settings().test_superuser_database_url
     if url is None:
@@ -90,7 +97,7 @@ def alembic_config() -> Config:
 
 
 @pytest.fixture(scope="module")
-def migrated(database_url: str, alembic_config: Config) -> None:
+def migrated(database_url: SecretStr, alembic_config: Config) -> None:
     """Bring the test database to head. A sync fixture: env.py calls asyncio.run() itself.
 
     Once per module, not per session, because the migration tests take the schema down.
@@ -99,9 +106,9 @@ def migrated(database_url: str, alembic_config: Config) -> None:
 
 
 @pytest.fixture(scope="module")
-def owner_conn(database_url: str, migrated: None) -> Iterator[psycopg.Connection]:
+def owner_conn(database_url: SecretStr, migrated: None) -> Iterator[psycopg.Connection]:
     """Owner connection for setting up and inspecting data around a test."""
-    with psycopg.connect(to_libpq_url(database_url), autocommit=True) as conn:
+    with psycopg.connect(to_libpq_url(database_url.get_secret_value()), autocommit=True) as conn:
         yield conn
 
 
@@ -112,35 +119,37 @@ def two_tenants(owner_conn: psycopg.Connection) -> TwoTenants:
 
 
 @pytest.fixture
-def app_conn(app_database_url: str, migrated: None) -> Iterator[psycopg.Connection]:
+def app_conn(app_database_url: SecretStr, migrated: None) -> Iterator[psycopg.Connection]:
     """Connection as supportops_app, the role RLS applies to.
 
     New for each test, because a connection that has had a tenant set behaves differently.
     """
-    with psycopg.connect(to_libpq_url(app_database_url), autocommit=True) as conn:
+    with psycopg.connect(
+        to_libpq_url(app_database_url.get_secret_value()), autocommit=True
+    ) as conn:
         yield conn
 
 
 @pytest.fixture
-async def app_engine(app_database_url: str, migrated: None) -> AsyncIterator[AsyncEngine]:
+async def app_engine(app_database_url: SecretStr, migrated: None) -> AsyncIterator[AsyncEngine]:
     """The API's own kind of engine, as the app role. Per test: a pool can't outlive its loop."""
-    engine = build_engine(app_database_url)
+    engine = build_engine(app_database_url.get_secret_value())
     yield engine
     await engine.dispose()
 
 
 @pytest.fixture
 async def superuser_engine(
-    superuser_database_url: str, migrated: None
+    superuser_database_url: SecretStr, migrated: None
 ) -> AsyncIterator[AsyncEngine]:
     """CI only: RLS never applies here, so only the repository filters can separate tenants."""
-    engine = build_engine(superuser_database_url)
+    engine = build_engine(superuser_database_url.get_secret_value())
     yield engine
     await engine.dispose()
 
 
 @pytest.fixture
-def api_settings(app_database_url: str, migrated: None) -> Settings:
+def api_settings(app_database_url: SecretStr, migrated: None) -> Settings:
     """Settings for an app that uses the test database as the app role, like production."""
     return make_settings(app_database_url=app_database_url)
 
@@ -161,12 +170,12 @@ SeedDatabase = Callable[..., Awaitable[None]]
 
 
 @pytest.fixture
-def seed_database(database_url: str, owner_conn: psycopg.Connection) -> SeedDatabase:
+def seed_database(database_url: SecretStr, owner_conn: psycopg.Connection) -> SeedDatabase:
     """Empty the database and run the real seeder, optionally with a clock in the past."""
 
     async def run(now: datetime | None = None) -> None:
         empty_database(owner_conn)
-        engine = build_engine(database_url)
+        engine = build_engine(database_url.get_secret_value())
         try:
             await seed(engine, admin_password="x" * 20, now=now or datetime.now(UTC))
         finally:

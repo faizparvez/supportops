@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator
 from uuid import UUID
 
 import pytest
+from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
@@ -15,9 +16,9 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
-async def one_connection(app_database_url: str, migrated: None) -> AsyncIterator[AsyncEngine]:
+async def one_connection(app_database_url: SecretStr, migrated: None) -> AsyncIterator[AsyncEngine]:
     """A pool of exactly one connection, so the second transaction must reuse the first's."""
-    engine = create_async_engine(app_database_url, pool_size=1, max_overflow=0)
+    engine = create_async_engine(app_database_url.get_secret_value(), pool_size=1, max_overflow=0)
     yield engine
     await engine.dispose()
 

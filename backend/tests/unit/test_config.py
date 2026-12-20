@@ -220,3 +220,23 @@ def test_development_keeps_configured_secrets_without_a_warning(
     assert settings.jwt_secret is not None
     assert settings.jwt_secret.get_secret_value() == TEST_JWT_SECRET
     assert "SECRET" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "database_url",
+        "app_database_url",
+        "test_database_url",
+        "test_app_database_url",
+        "test_superuser_database_url",
+    ],
+)
+def test_database_urls_are_hidden_from_reprs(field: str) -> None:
+    """pytest and logs print reprs, and a database URL holds a password."""
+    url = "postgresql+psycopg://user:pw-canary@db.example/app"
+    settings = bare_settings(**{field: url})
+
+    assert getattr(settings, field).get_secret_value() == url
+    assert "pw-canary" not in repr(settings)
+    assert "pw-canary" not in str(settings)

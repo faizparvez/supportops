@@ -30,18 +30,19 @@ class Settings(BaseSettings):
     )
 
     app_env: str = "development"
+    # Database URLs are SecretStr because they hold passwords, and reprs end up in test output.
     # Owner role: migrations and the seeder only, never the running API (R9).
     # SQLAlchemy URL using the psycopg 3 driver, e.g. postgresql+psycopg://user:pw@host/db.
-    database_url: str | None = None
+    database_url: SecretStr | None = None
     # App role (supportops_app), which row-level security applies to: the only URL the API uses.
     # Optional so the API can boot (and report "not_configured") before a database exists.
-    app_database_url: str | None = None
+    app_database_url: SecretStr | None = None
     # Only the test suite reads this (backend/tests/conftest.py): a separate Neon `test` branch,
     # so tests that migrate up/down can never touch the dev database.
-    test_database_url: str | None = None
-    test_app_database_url: str | None = None
+    test_database_url: SecretStr | None = None
+    test_app_database_url: SecretStr | None = None
     # CI only: proves the repository filters work even when RLS is bypassed.
-    test_superuser_database_url: str | None = None
+    test_superuser_database_url: SecretStr | None = None
     # Unset = the Vite dev server in development, no origin at all anywhere else.
     cors_origins: list[str] | None = None
 
