@@ -1,1 +1,1 @@
-- [Review patterns](project_review_patterns.md) — recurring SupportOps review issues (unguarded startup calls, report-only bash, ADR drift) and deferred-AC convention
+- [Review patterns](project_review_patterns.md) — recurring SupportOps review issues (startup guards, ADR drift incl. stale comments, per-tenant loops, stale validation) and M1 conventions
