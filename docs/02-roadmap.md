@@ -12,7 +12,7 @@ Each milestone lists: Goal · Tasks · Acceptance criteria · Tests required · 
 |---|---|---|
 | M0a | Scaffold + CI | `GET /health` locally and in CI |
 | M0b | Memory spike + Render deploy | Skeleton API live on Render; RAM measured; host decided |
-| M1 | Auth, tenants, isolation | One-click login as customer/admin; ephemeral demo customers |
+| M1 | Auth, tenants, isolation | One-click login as customer/admin; ephemeral demo customers with their own orders |
 | Oracle | Oracle migration (before M2) | API served from the Oracle VM; new ADR supersedes ADR-0023's host decision |
 | M2 | Document ingestion | Upload a policy PDF, watch `queued → indexed` |
 | M3 | RAG chat + golden eval v1 | **Streaming cited answers and honest "I don't know"** |
@@ -64,19 +64,19 @@ Each milestone lists: Goal · Tasks · Acceptance criteria · Tests required · 
 
 - **Goal:** two tenants with proven isolation, and a demo login that keeps visitors apart.
 - **Tasks:**
-  - Migrations for `tenants`, `users`, `orders`, `order_items`, `conversations`, `messages` with `tenant_id`, RLS `ENABLE` + `FORCE`, non-owner app role.
-  - Session dependency that runs `SET LOCAL app.tenant_id` per transaction; repository layer with explicit tenant (and customer) filters.
-  - Auth: argon2 (pwdlib), HS256 JWT in httpOnly cookie (PyJWT), CSRF token, `Principal` dependency, role guards.
+  - Migration for `tenants`, `users`, `orders`, `order_items`; RLS `ENABLE` + `FORCE` on the three with `tenant_id`; non-owner app role. (The chat tables moved to M3.)
+  - `tenant_session()` helper that sets `app.tenant_id` for one transaction (`set_config(..., true)`); repository layer with explicit tenant (and customer) filters.
+  - Auth: argon2 (pwdlib), HS256 JWT in an httpOnly, `SameSite=Lax` cookie (PyJWT), session-bound CSRF token (ADR-0024), password login (API only), `Principal` dependency, role guards.
   - Seeder: Veloura (policies come in M2), ~30 sample orders with **dates relative to seed time**, a PM-app tenant with its own users/orders.
-  - **Ephemeral demo customers:** `POST /demo/customer` creates a `users` row (`is_demo`, `expires_at = now()+24h`), copies the sample orders to that user, issues the JWT. `POST /demo/admin` logs into the Veloura demo admin with `can_upload = false`. Per-IP cap on demo-user creation. TTL cleanup function (scheduled as a job once M2's worker exists).
-  - Minimal SPA: login page with two one-click buttons, "my orders" list.
-- **Acceptance criteria:** customer sees only their orders; PM tenant data never appears for Veloura users; two simultaneous demo visitors see disjoint orders; demo admin is refused on upload routes (403, enforced in code).
+  - **Ephemeral demo customers:** `POST /demo/customer` creates a `users` row (`is_demo`, `expires_at = now()+24h`), copies the sample orders to that user, issues the JWT. `POST /demo/admin` logs into the Veloura demo admin with `can_upload = false`. Per-IP cap on demo-user creation. TTL cleanup as a lifespan asyncio task, at startup and then every 6 hours.
+  - Minimal SPA: login page with two one-click buttons, "my orders" list, admin page.
+- **Acceptance criteria:** customer sees only their orders; PM tenant data never appears for Veloura users; two simultaneous demo visitors see disjoint orders; demo admin is refused by the upload guard (403, enforced in code; M1 tests it on test-only routes, M2 adds the real ones).
 - **Tests required (written first):**
   - Cross-tenant: every repository function and endpoint returns zero tenant-B rows for a tenant-A principal.
   - Raw SQL as the app role: RLS blocks tenant B even without the application filter.
   - Every table with `tenant_id` has RLS enabled **and forced** (catalog query).
   - Cross-customer: customer A2 can't read customer A1's orders.
-  - **Demo isolation:** demo customer X can't read demo customer Y's orders/conversations; demo admin upload → 403; after TTL cleanup the expired user and all their rows are gone.
+  - **Demo isolation:** demo customer X can't read demo customer Y's orders (conversations follow in M3); demo admin upload → 403; after TTL cleanup the expired user and all their rows are gone.
   - Auth: expired/tampered JWT → 401; CSRF required on state-changing routes; customer → admin route → 403.
 - **Eval metric moved:** introduces the **cross-tenant leak count** (must be 0), run in CI from now on.
 - **AI concepts:** multi-tenant data isolation for AI apps (the foundation for "the AI only sees your data").
@@ -98,7 +98,7 @@ Each milestone lists: Goal · Tasks · Acceptance criteria · Tests required · 
   - `Embedder` interface tied to one model ID, stored on each chunk.
   - Veloura's policy documents (returns, shipping, sizing, FAQ, care guide) written as fictional Markdown/PDF and seeded through the pipeline; one tiny PM-app doc.
   - Admin UI: upload form, document list with status and progress.
-  - Schedule the demo-user TTL cleanup as a periodic job.
+  - Move the demo-user TTL cleanup from M1's lifespan task to a periodic job.
 - **Acceptance criteria:** uploading each format reaches `indexed`; a broken PDF reaches `failed` with an error; killing the worker mid-job leads to a re-queue after the lease expires; re-indexing doesn't duplicate chunks.
 - **Tests required:** lease rules (killed worker re-queued; stale worker can't complete a re-claimed job; `max_attempts` → `failed`; 429 storm delays without failing), idempotent re-index, chunk RLS isolation, embedding model mismatch refused.
 - **Eval metric moved:** none yet; produces the indexed corpus the golden set will label.
@@ -109,6 +109,7 @@ Each milestone lists: Goal · Tasks · Acceptance criteria · Tests required · 
 
 - **Goal:** the first real demo: a customer asks a policy question and gets a streamed, cited answer, or an honest "I don't know".
 - **Tasks:**
+  - Migration for `conversations` and `messages`, with `tenant_id`, forced RLS and composite foreign keys, like M1's tables. Extend M1's isolation, demo-isolation and cleanup tests to both.
   - `hybrid_search` SQL (vector top-k + FTS top-k, RRF), MiniLM-L6 rerank 20 → 5 behind a flag, `BaseRetriever` wrapper.
   - `llm.get_model(role)`: `init_chat_model` + `.with_fallbacks()` (Groq → Gemini), model IDs from config; token budget reserve/reconcile (ADR-0018) and `llm_calls` table.
   - Grounded answer prompt: context fenced as untrusted data, answer must cite chunk IDs; citation check in code; abstain when retrieval scores are below a threshold or the check fails, and offer a human.
@@ -198,7 +199,7 @@ Each milestone lists: Goal · Tasks · Acceptance criteria · Tests required · 
 ## M9: Free public demo deploy
 
 - **Goal:** anyone can try SupportOps from a link at no cost.
-- **Tasks:** production deploy on Render (or Oracle if M0b said so, adding the arm64 build); SPA on Cloudflare Pages; cross-origin cookie (`SameSite=None; Secure`) + CSRF; waking-up banner; production keys separate from dev/eval; demo limits tuned; runbook in `docs/`.
+- **Tasks:** production deploy on Render (or Oracle if M0b said so, adding the arm64 build); FastAPI serves the built SPA, so both share one origin and M1's `SameSite=Lax` cookie works unchanged (ADR-0024); waking-up banner; production keys separate from dev/eval; demo limits tuned; runbook in `docs/`.
 - **Acceptance criteria:**
   - One-click "Try as customer" creates an **ephemeral demo customer with its own copy of the sample orders**; two browsers never see each other's conversations, orders or refunds.
   - Expired demo users are cleaned up (TTL job verified in production logs).

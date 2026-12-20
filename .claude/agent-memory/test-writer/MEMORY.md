@@ -1,1 +1,2 @@
 - [Test patterns and coverage](project_test_patterns.md) — fixtures/patterns for spike, lifespan, bash-script and doc-check tests; spec 01 file map
+- [M1 test patterns](project_m1_test_patterns.md) — spec 02 support helpers, seed fixture behaviour, CI-only tests, Neon latency pitfall

@@ -4,7 +4,7 @@ psycopg 3's async mode cannot run on Windows' default ``ProactorEventLoop``; it 
 ``SelectorEventLoop``. uvicorn picks Proactor on Windows unless it is told otherwise (and
 picks Selector only under ``--reload``), so we always pass this factory explicitly:
 
-    uvicorn supportops.main:app --loop supportops.eventloop:selector_loop
+    uvicorn supportops.main:app --loop supportops.eventloop:selector_loop --no-proxy-headers
 
 On Linux/macOS the selector loop is already the default, so this is a no-op there.
 """

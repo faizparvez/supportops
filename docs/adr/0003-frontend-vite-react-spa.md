@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-28
+- **Revised:** 2026-12-20 (M1: ADR-0024 makes the SPA same-origin, served by FastAPI at launch. The Cloudflare Pages and cross-origin lines below no longer apply.)
 
 ## Context
 

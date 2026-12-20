@@ -1,0 +1,269 @@
+"""Deleting expired demo users, and a background task that can't hurt the API
+(AC24, AC25, R5, R33, R34).
+
+The task tests that replace the purge need no database, so only the others are integration tests.
+"""
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import UUID
+
+import psycopg
+import pytest
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from support.api import api_client
+from support.settings import make_settings
+from support.tenants import snapshot
+from supportops.config import Settings
+from supportops.db.engine import Database
+from supportops.db.repositories.orders import copy_orders
+from supportops.db.repositories.users import create_demo_customer
+from supportops.db.session import tenant_session
+from supportops.demo import cleanup
+from supportops.demo.cleanup import cleanup_loop, purge_expired_demo_users
+from supportops.main import create_app
+from supportops.seed.data import PLANLOOM, VELOURA, SampleTenant
+
+SeedDatabase = Callable[..., Awaitable[None]]
+TENANTS = (VELOURA, PLANLOOM)
+
+
+async def add_demo_customer(
+    engine: AsyncEngine, tenant: SampleTenant, *, now: datetime, expires_at: datetime
+) -> UUID:
+    """A demo customer with copies of that tenant's first customer's orders."""
+    source = next(user for user in tenant.users if user.role == "customer")
+    async with tenant_session(engine, tenant.id) as session:
+        user = await create_demo_customer(
+            session, tenant.id, ip_hash="c" * 64, now=now, expires_at=expires_at
+        )
+        copied = await copy_orders(
+            session,
+            tenant.id,
+            source_customer_id=tenant.user_id(source),
+            customer_id=user.id,
+            shift=timedelta(0),
+        )
+    assert copied > 0
+    return user.id
+
+
+def all_rows(conn: psycopg.Connection) -> dict[UUID, str]:
+    return {id_: row for tenant in TENANTS for id_, row in snapshot(conn, tenant.id).items()}
+
+
+# AC24 (the snapshots hold every row of both tenants, so "unchanged" covers the demo admin, the
+# sample customer, the other tenant and any order or item left behind)
+@pytest.mark.integration
+async def test_only_expired_demo_users_and_their_orders_go(
+    app_engine: AsyncEngine, seed_database: SeedDatabase, owner_conn: psycopg.Connection
+) -> None:
+    await seed_database()
+    now = datetime.now(UTC)
+    active = await add_demo_customer(
+        app_engine, VELOURA, now=now, expires_at=now + timedelta(minutes=1)
+    )
+    before = all_rows(owner_conn)
+    assert active in before
+    expired = {
+        await add_demo_customer(app_engine, tenant, now=now, expires_at=now - timedelta(seconds=1))
+        for tenant in TENANTS
+    }
+    assert expired <= all_rows(owner_conn).keys()
+
+    assert await purge_expired_demo_users(app_engine, now) == 2
+
+    assert all_rows(owner_conn) == before
+    assert await purge_expired_demo_users(app_engine, now) == 0
+
+
+# CR1 (one tenant's failure is logged and the next tenant is still cleaned; the run still fails)
+@pytest.mark.integration
+async def test_a_failing_tenant_does_not_stop_the_others(
+    app_engine: AsyncEngine,
+    seed_database: SeedDatabase,
+    owner_conn: psycopg.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    await seed_database()
+    now = datetime.now(UTC)
+    expired = {
+        tenant.id: await add_demo_customer(
+            app_engine, tenant, now=now, expires_at=now - timedelta(seconds=1)
+        )
+        for tenant in TENANTS
+    }
+    real = cleanup.delete_expired_demo_users
+    seen: list[UUID] = []
+
+    async def first_tenant_fails(session: Any, tenant_id: UUID, *, now: datetime) -> int:
+        seen.append(tenant_id)
+        if len(seen) == 1:
+            raise RuntimeError("forced tenant failure")
+        return await real(session, tenant_id, now=now)
+
+    monkeypatch.setattr(cleanup, "delete_expired_demo_users", first_tenant_fails)
+
+    with pytest.raises(RuntimeError, match="1 tenant"):
+        await purge_expired_demo_users(app_engine, now)
+
+    assert len(seen) == 2, "the second tenant was still tried"
+    rows = all_rows(owner_conn)
+    assert expired[seen[0]] in rows, "the failed tenant's transaction rolled back"
+    assert expired[seen[1]] not in rows, "the second tenant was cleaned"
+    assert "forced tenant failure" in caplog.text
+    assert str(seen[0]) in caplog.text
+
+
+# AC24, CI only (RLS could hide an orphan from the check above; a superuser sees every row)
+@pytest.mark.integration
+async def test_no_orphans_are_left(
+    app_engine: AsyncEngine, seed_database: SeedDatabase, superuser_engine: AsyncEngine
+) -> None:
+    await seed_database()
+    now = datetime.now(UTC)
+    for tenant in TENANTS:
+        await add_demo_customer(app_engine, tenant, now=now, expires_at=now - timedelta(hours=1))
+
+    await purge_expired_demo_users(app_engine, now)
+
+    async with superuser_engine.connect() as conn:
+        orders = await conn.exec_driver_sql(
+            "SELECT count(*) FROM orders o LEFT JOIN users u ON u.id = o.customer_id"
+            " WHERE u.id IS NULL"
+        )
+        items = await conn.exec_driver_sql(
+            "SELECT count(*) FROM order_items i LEFT JOIN orders o ON o.id = i.order_id"
+            " WHERE o.id IS NULL"
+        )
+        assert (orders.scalar_one(), items.scalar_one()) == (0, 0)
+
+
+# AC25 (through the real lifespan: the first run fails, the API answers, the second run works)
+@pytest.mark.integration
+async def test_a_failed_run_is_logged_and_retried(
+    api_settings: Settings,
+    app_engine: AsyncEngine,
+    seed_database: SeedDatabase,
+    owner_conn: psycopg.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    await seed_database()
+    now = datetime.now(UTC)
+    expired = await add_demo_customer(
+        app_engine, VELOURA, now=now, expires_at=now - timedelta(hours=1)
+    )
+    failed, succeeded = asyncio.Event(), asyncio.Event()
+    real = purge_expired_demo_users
+
+    async def fail_once(engine: AsyncEngine, now: datetime) -> int:
+        if not failed.is_set():
+            failed.set()
+            raise RuntimeError("forced failure")
+        deleted = await real(engine, now)
+        succeeded.set()
+        return deleted
+
+    monkeypatch.setattr(cleanup, "purge_expired_demo_users", fail_once)
+    # model_copy skips validation, which is how the test gets under the 10-minute minimum.
+    settings = api_settings.model_copy(update={"cleanup_interval_minutes": 0.02})
+    app = create_app(settings)
+    async with app.router.lifespan_context(app), api_client(app) as client:
+        await asyncio.wait_for(failed.wait(), timeout=10)
+        # First ping to remote Neon can exceed the 4 s timeout; CI's local Postgres can't.
+        responses = [await client.get("/health")]
+        while responses[-1].json()["db"] != "ok" and len(responses) < 5:
+            await asyncio.sleep(1)
+            responses.append(await client.get("/health"))
+        await asyncio.wait_for(succeeded.wait(), timeout=30)
+
+    assert all(response.status_code == 200 for response in responses)
+    assert any(response.json()["db"] == "ok" for response in responses)
+    assert "forced failure" in caplog.text, "with the traceback"
+    assert expired not in all_rows(owner_conn)
+
+
+# ---------- The task's lifecycle, without a database ----------
+
+
+class FakeEngine:
+    """Stands in for the engine; records when it is closed."""
+
+    def __init__(self, events: list[str]) -> None:
+        self.events = events
+
+    async def dispose(self) -> None:
+        self.events.append("engine disposed")
+
+
+def cleanup_tasks() -> list[asyncio.Task[Any]]:
+    return [task for task in asyncio.all_tasks() if task.get_name() == "demo-cleanup"]
+
+
+# AC25, R34 (startup doesn't wait for the purge; shutdown stops it before closing the engine)
+async def test_a_hanging_run_blocks_neither_startup_nor_shutdown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[str] = []
+    started = asyncio.Event()
+
+    async def hang(_engine: object, _now: datetime) -> int:
+        started.set()
+        try:
+            await asyncio.sleep(60)
+        finally:
+            events.append("cleanup stopped")
+        return 0
+
+    monkeypatch.setattr(cleanup, "purge_expired_demo_users", hang)
+    app = create_app(make_settings(app_database_url=None))
+    app.state.database = Database(engine=FakeEngine(events))  # type: ignore[arg-type]
+
+    async with asyncio.timeout(5):
+        async with app.router.lifespan_context(app), api_client(app) as client:
+            assert (await client.get("/health")).status_code == 200
+            await started.wait()
+            assert len(cleanup_tasks()) == 1
+
+    assert events == ["cleanup stopped", "engine disposed"]
+    assert cleanup_tasks() == [], "no task left to be destroyed while pending"
+
+
+# R34
+async def test_no_task_without_a_database() -> None:
+    app = create_app(make_settings(app_database_url=None))
+
+    async with app.router.lifespan_context(app):
+        await asyncio.sleep(0)
+        assert cleanup_tasks() == []
+
+
+# R33 (the first run is at startup, not one interval later: Render may sleep before that)
+async def test_the_first_run_is_immediate_and_then_waits(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    runs: list[datetime] = []
+
+    async def record(_engine: object, now: datetime) -> int:
+        runs.append(now)
+        return 3
+
+    monkeypatch.setattr(cleanup, "purge_expired_demo_users", record)
+    with caplog.at_level(logging.INFO, logger="supportops.demo.cleanup"):
+        task = asyncio.create_task(
+            cleanup_loop(None, timedelta(hours=1))  # type: ignore[arg-type]
+        )
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    assert len(runs) == 1
+    assert runs[0].tzinfo is not None
+    assert "3" in caplog.text

@@ -14,7 +14,6 @@ from httpx import ASGITransport, AsyncClient
 
 from supportops.api import health
 from supportops.config import Settings
-from supportops.db import engine as engine_module
 from supportops.main import create_app
 from supportops.spike import runner, steps
 
@@ -55,7 +54,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Counter[str]:
 
 
 def spike_settings(**overrides: Any) -> Settings:
-    values: dict[str, Any] = {"spike_enabled": True, "database_url": FAKE_DB_URL}
+    values: dict[str, Any] = {"spike_enabled": True, "app_database_url": FAKE_DB_URL}
     values.update(overrides)
     return Settings(**values)
 
@@ -134,27 +133,19 @@ async def test_spike_step_error_is_sanitised(
     assert "postgresql://user:secret@db.example/x" in caplog.text
 
 
-async def test_malformed_database_url_is_a_db_step_error(
-    calls: Counter[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """R11: an unparseable DATABASE_URL is the db step's error, and the app still serves.
+async def test_malformed_database_url_is_a_db_step_error(calls: Counter[str]) -> None:
+    """R11: an unparseable APP_DATABASE_URL is the db step's error, and the app still serves.
 
     /health uses the real check_db here (not the fake), so it parses the same bad URL.
     """
-    settings = spike_settings(database_url="not a url")
-    monkeypatch.setattr(engine_module, "get_settings", lambda: settings)
-    engine_module.get_engine.cache_clear()
-    app = create_app(settings)
+    app = create_app(spike_settings(app_database_url="not a url"))
 
-    try:
-        async with (
-            app.router.lifespan_context(app),
-            AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c,
-        ):
-            spike = await c.get("/spike")
-            health_response = await c.get("/health")
-    finally:
-        engine_module.get_engine.cache_clear()
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c,
+    ):
+        spike = await c.get("/spike")
+        health_response = await c.get("/health")
 
     assert spike.status_code == 200
     db_step = spike.json()["steps"]["db"]

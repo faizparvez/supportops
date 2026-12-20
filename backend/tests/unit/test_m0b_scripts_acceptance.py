@@ -13,6 +13,10 @@ AC17: test_measure_rss_prints_one_well_formed_row,
 AC18: test_measure_cold_start_prints_seconds_and_utc,
       test_measure_cold_start_waits_until_health_is_ok
 AC14 (R16): test_smoke_container_oom_kill_fails_gate_but_not_report_only
+Spec 02 R42: test_smoke_container_requires_the_app_role_url,
+             test_smoke_container_passes_only_the_app_role_url,
+             test_ci_role_script_creates_two_unprivileged_roles,
+             test_ci_jobs_create_roles_and_use_the_right_one
 """
 
 import json
@@ -356,7 +360,7 @@ def test_smoke_container_oom_kill_fails_gate_but_not_report_only(
             "STUB_OOM": oom,
             "REPORT_ONLY": report_only,
             "MEMORY_LIMIT": "512m",
-            "DATABASE_URL": "postgresql+psycopg://postgres:postgres@localhost:5432/ci",
+            "APP_DATABASE_URL": "postgresql+psycopg://postgres:postgres@localhost:5432/ci",
             "GITHUB_STEP_SUMMARY": summary.as_posix(),
         },
     )
@@ -369,3 +373,53 @@ def test_smoke_container_oom_kill_fails_gate_but_not_report_only(
         assert expect_in_summary in summary.read_text(encoding="utf-8"), "no summary row"
     else:
         assert result.returncode != 0, f"the gating run must fail:\n{output}"
+
+
+# ---------- Spec 02 (M1): database roles in CI (R42) ----------
+
+
+# R42 (the API never gets the owner URL, so a run with only DATABASE_URL must stop)
+def test_smoke_container_requires_the_app_role_url(bash: str) -> None:
+    result = run_script(
+        bash,
+        "smoke_container.sh",
+        "supportops:ci",
+        "true",
+        env={"APP_DATABASE_URL": "", "DATABASE_URL": "postgresql://owner@localhost/ci"},
+    )
+
+    assert result.returncode != 0
+    assert "APP_DATABASE_URL must be set" in result.stderr
+
+
+# R42
+def test_smoke_container_passes_only_the_app_role_url() -> None:
+    script = (REPO_ROOT / "scripts" / "smoke_container.sh").read_text(encoding="utf-8")
+
+    assert re.search(r'-e APP_DATABASE_URL="\$APP_DATABASE_URL"', script)
+    assert "-e DATABASE_URL" not in script
+
+
+# R42 (a superuser or BYPASSRLS role would skip every policy)
+def test_ci_role_script_creates_two_unprivileged_roles() -> None:
+    sql = (REPO_ROOT / "scripts" / "ci_create_roles.sql").read_text(encoding="utf-8")
+    statements = dict(re.findall(r"CREATE ROLE (\w+) ([^;]+);", sql))
+
+    assert set(statements) == {"supportops_owner", "supportops_app"}
+    for role, options in statements.items():
+        for option in ("NOSUPERUSER", "NOBYPASSRLS", "NOCREATEDB", "NOCREATEROLE"):
+            assert option in options.split(), f"{role} lacks {option}"
+
+
+# R42
+def test_ci_jobs_create_roles_and_use_the_right_one() -> None:
+    workflow = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    users = dict(re.findall(r"^\s+(\w*DATABASE_URL): postgresql\+psycopg://(\w+):", workflow, re.M))
+
+    assert users == {
+        "TEST_DATABASE_URL": "supportops_owner",
+        "TEST_APP_DATABASE_URL": "supportops_app",
+        "TEST_SUPERUSER_DATABASE_URL": "postgres",
+        "APP_DATABASE_URL": "supportops_app",
+    }
+    assert workflow.count("< scripts/ci_create_roles.sql") == 2, "backend and image jobs"

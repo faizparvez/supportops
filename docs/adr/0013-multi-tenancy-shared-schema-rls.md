@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-11-28
 - **Revised:** 2026-11-28 (verification review: checkpoint tables sit outside RLS; ownership guard + graph-state isolation tests)
+- **Revised:** 2026-12-20 (M1: the policy is `tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid`, so a missing or empty tenant setting matches no rows instead of raising an error.)
 
 ## Context
 

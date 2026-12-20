@@ -37,10 +37,10 @@
 
 | Concept | What it shows | Milestone | Where it lives *(planned)* | Interview one-liner |
 |---|---|---|---|---|
-| Multi-tenancy with RLS | Hard isolation, defence in depth | M1 | `db/session.py` (`SET LOCAL`), `migrations/`, `tests/isolation/` | "The app filters, and the database refuses anyway." |
+| Multi-tenancy with RLS | Hard isolation, defence in depth | M1 | `backend/src/supportops/db/session.py` (`tenant_session`), `backend/migrations/versions/20261220_0002_tenants_users_orders.py` (policies), `backend/tests/integration/test_rls_raw_sql.py`, `test_repository_isolation.py`, `test_customer_isolation.py` | "The app filters, and the database refuses anyway." |
 | Ownership guard for graph state | Checkpoint tables sit outside RLS | M4 | `graph/runner.py`, `db/repositories/conversations.py` (`load_owned_conversation`) | "RLS can't see checkpoints, so nothing reaches them without a verified OwnedConversation." |
-| Ephemeral demo users | Public demo without shared data | M1, M9 | `api/demo.py`, `jobs/handlers/demo_cleanup.py` | "Each visitor gets a throwaway customer with their own copy of the orders and a TTL." |
-| Auth (authN vs authZ) | JWT claims, roles, CSRF | M1 | `auth/` | "The JWT says who you are; dependencies decide what you can touch." |
+| Ephemeral demo users | Public demo without shared data | M1, M9 | `backend/src/supportops/api/demo.py`, `demo/login.py`, `demo/cleanup.py` | "Each visitor gets a throwaway customer with their own copy of the orders and a TTL." |
+| Auth (authN vs authZ) | JWT claims, roles, CSRF | M1 | `backend/src/supportops/auth/` (`tokens.py`, `dependencies.py`, `csrf.py`, `passwords.py`) | "The JWT says who you are; dependencies decide what you can touch." |
 | Prompt-injection defence | Direct and indirect (via documents) | M6 | `guardrails/injection.py`, `ingestion/pipeline.py` (quarantine) | "Detection is a layer; permissions are the wall." |
 | PII masking | Masked logs, traces, transcripts | M6 | `guardrails/pii.py` | "Checkpoints keep raw text for the model; every human-facing or third-party copy is masked." |
 | Output guards | Citation validity, leak scan | M3, M6 | `guardrails/output.py` | "Cheap deterministic checks before any LLM self-check." |

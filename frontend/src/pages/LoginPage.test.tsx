@@ -1,0 +1,80 @@
+import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { apiError, stubApi } from '@/test/api'
+import { renderApp } from '@/test/render'
+
+const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+describe('LoginPage', () => {
+  it.each([
+    ['Try as customer', 'POST /demo/customer'],
+    ['Try as admin', 'POST /demo/admin'],
+  ])('"%s" calls %s', async (button, call) => {
+    const calls = stubApi({ [call]: () => apiError(503) })
+    renderApp('/app/login')
+
+    click(button)
+
+    await screen.findByRole('alert')
+    expect(calls).toEqual(['GET /auth/csrf', call])
+  })
+
+  it.each([
+    ['1', 'Try again in 1 minute.'],
+    ['61', 'Try again in 2 minutes.'],
+    ['3600', 'Try again in 60 minutes.'],
+  ])('explains the demo limit (Retry-After: %s)', async (seconds, wait) => {
+    stubApi({ 'POST /demo/customer': () => apiError(429, { 'Retry-After': seconds }) })
+    renderApp('/app/login')
+
+    click('Try as customer')
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      `Too many demo sessions from your network. ${wait}`,
+    )
+  })
+
+  it.each([
+    ['a server error', () => apiError(503)],
+    ['no connection', () => Promise.reject(new TypeError('Failed to fetch'))],
+  ])('shows a readable message for %s', async (_case, answer) => {
+    stubApi({ 'POST /demo/admin': answer })
+    renderApp('/app/login')
+
+    click('Try as admin')
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Something went wrong. Please try again.',
+    )
+  })
+
+  it('disables both buttons while signing in, so a double click makes one account', async () => {
+    stubApi({ 'POST /demo/customer': () => new Promise<Response>(() => {}) })
+    renderApp('/app/login')
+
+    click('Try as customer')
+
+    await waitFor(() => {
+      for (const button of screen.getAllByRole('button')) expect(button).toBeDisabled()
+    })
+  })
+
+  it('says so when the session has expired', () => {
+    stubApi({})
+    renderApp('/app/login', { expired: true })
+
+    expect(screen.getByRole('status')).toHaveTextContent('Your session has expired')
+  })
+
+  it('says nothing about expiry on a first visit', () => {
+    stubApi({})
+    renderApp('/app/login')
+
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+  })
+})

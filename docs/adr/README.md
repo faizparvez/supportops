@@ -15,7 +15,7 @@ Each significant technical decision is recorded here using [`0000-template.md`](
 | [0009](0009-embeddings-fastembed-bge-small.md) | Local CPU embeddings: fastembed + bge-small-en-v1.5 | Accepted (English-only confirmed) |
 | [0010](0010-reranker-minilm.md) | Cross-encoder reranking with MiniLM-L6 | Accepted |
 | [0011](0011-orchestration-langgraph.md) | LangGraph StateGraph + Postgres checkpointer | Accepted |
-| [0012](0012-auth-own-jwt.md) | Own auth: argon2 + JWT cookie | Accepted (revised: ephemeral demo customers) |
+| [0012](0012-auth-own-jwt.md) | Own auth: argon2 + JWT cookie | Accepted (revised: ephemeral demo customers; cookie section superseded by 0024) |
 | [0013](0013-multi-tenancy-shared-schema-rls.md) | Shared schema + tenant_id + row-level security | Accepted |
 | [0014](0014-streaming-sse.md) | Server-Sent Events for chat streaming | Accepted |
 | [0015](0015-guardrails-prompt-injection.md) | Layered prompt-injection defence | Accepted (Groq-hosted Prompt Guard 2 confirmed) |
@@ -27,9 +27,12 @@ Each significant technical decision is recorded here using [`0000-template.md`](
 | [0021](0021-testing-pytest-ruff-mypy.md) | pytest, ruff, mypy; Vitest | Accepted |
 | [0022](0022-ci-github-actions.md) | GitHub Actions CI with pgvector service container | Accepted (public repo confirmed) |
 | [0023](0023-deployment-render-oracle.md) | Render free primary, Oracle Always Free fallback | Accepted (revised: amd64 only, image built in CI) |
+| [0024](0024-same-origin-spa-lax-cookie.md) | Same-origin SPA, `SameSite=Lax` cookie, session-bound CSRF token | Accepted (supersedes 0012's cookie section) |
 
 "Default" means the ADR rests on an open question the author hasn't answered yet. It is revisited if the answer differs.
 
 **Revision 2026-11-28 (verification review):** ADRs 0001, 0006, 0007, 0009, 0010, 0011, 0013, 0015, 0016, 0018 and 0023 were corrected. Each carries a `Revised` line saying what changed. Only one default changed: 0015's injection detector, which moved from local ONNX to the Groq API.
 
 **Revision 2026-11-28 (plan 02, architecture and roadmap):** the author confirmed the four open defaults (0009 English-only, 0015 Groq-hosted Prompt Guard 2, 0019 Langfuse, 0022 public repo). 0012 now creates an ephemeral demo customer per one-click login, and the demo admin cannot upload. 0023 builds an `amd64`-only image in CI or on Render (no local Docker), with `arm64` added only if we move to Oracle, and the memory spike loads the real dependency set.
+
+**Revision 2026-12-20 (M1, auth and tenant isolation):** 0024 supersedes 0012's cookie section and changes the cross-origin and Cloudflare Pages lines in 0003 and 0023. 0013 now handles a missing or empty tenant setting, and 0018 counts the demo cap on `users`.

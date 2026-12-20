@@ -138,7 +138,7 @@ def make_settings(**overrides: Any) -> Settings:
     values: dict[str, Any] = {
         "spike_enabled": True,
         "reranker_enabled": True,
-        "database_url": FAKE_DSN,
+        "app_database_url": FAKE_DSN,
         "git_sha": None,
     }
     values.update(overrides)
@@ -295,7 +295,9 @@ def test_spike_off_process_imports_no_heavy_library(tmp_path: Path, spike_env: s
         "asyncio.run(main())\n"
         f"print(','.join(m for m in {heavy!r} if m in sys.modules))\n"
     )
-    env = {k: v for k, v in os.environ.items() if k not in ("SPIKE_ENABLED", "DATABASE_URL")}
+    # No database either, or the lifespan would start the demo cleanup against the test branch.
+    unset = ("SPIKE_ENABLED", "DATABASE_URL", "APP_DATABASE_URL")
+    env = {k: v for k, v in os.environ.items() if k not in unset}
     if spike_env is not None:
         env["SPIKE_ENABLED"] = spike_env
 
@@ -425,13 +427,13 @@ async def test_spike_db_step_uses_database_url(fake_steps: Recorder) -> None:
 
     assert len(fake_steps.db_urls) == 1
     url = fake_steps.db_urls[0]
-    assert url.startswith("postgresql://"), "psycopg needs the libpq form of DATABASE_URL"
+    assert url.startswith("postgresql://"), "psycopg needs the libpq form of APP_DATABASE_URL"
     assert "db.invalid.example/appdb" in url
 
 
-# Design error table: DATABASE_URL unset -> db skipped
+# Design error table: APP_DATABASE_URL unset -> db skipped
 async def test_spike_without_database_url_skips_db_step(fake_steps: Recorder) -> None:
-    body = await get_report(make_settings(database_url=None))
+    body = await get_report(make_settings(app_database_url=None))
 
     assert body["steps"]["db"]["status"] == "skipped"
     assert fake_steps.calls["db_round_trip"] == 0

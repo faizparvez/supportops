@@ -16,7 +16,7 @@ The design and build order live in four docs. Read the relevant one before start
 
 ## Current state
 
-M0a done: FastAPI `/health` (DB OK against Neon dev), Alembic baseline, Vite SPA, CI with integration tests. Next: M0b (memory spike + Render deploy). See Commands below. The stack is recorded in `docs/adr/` (index: `docs/adr/README.md`). Summary:
+M0a, M0b and M1 done. M1: `tenants`, `users`, `orders` and `order_items` with forced RLS, JWT cookie sessions with CSRF, one-click demo login, seeder, demo-user cleanup, SPA login and orders pages. Render runs the API without a database until the Oracle deploy, which comes next, before M2. See Commands below. The stack is recorded in `docs/adr/` (index: `docs/adr/README.md`). Summary:
 
 - **Backend:** Python 3.13 + uv, FastAPI, SQLAlchemy 2 async + Alembic, psycopg 3.
 - **Frontend:** Vite + React + TypeScript SPA.
@@ -82,7 +82,8 @@ export UV_PROJECT_ENVIRONMENT=venv && uv sync          # Python 3.13 + locked de
 (cd frontend && npm install)
 
 # Run (two processes). --loop is required on Windows (psycopg async needs a Selector loop).
-venv/Scripts/python -m uvicorn supportops.main:app --reload --reload-dir backend/src --loop supportops.eventloop:selector_loop
+# --no-proxy-headers: the app itself decides which X-Forwarded-For entry to trust (R32).
+venv/Scripts/python -m uvicorn supportops.main:app --reload --reload-dir backend/src --loop supportops.eventloop:selector_loop --no-proxy-headers
 (cd frontend && npm run dev)                            # http://localhost:5173
 
 # Everything CI runs
@@ -102,10 +103,14 @@ npm run lint && npm run typecheck && npm test && npm run build
 venv/Scripts/python -m alembic -c backend/alembic.ini upgrade head
 venv/Scripts/python -m alembic -c backend/alembic.ini revision -m "<message>"
 
+# Seed the dev database (safe to rerun). Migrations and the seeder use DATABASE_URL (owner role);
+# the API uses only APP_DATABASE_URL (supportops_app, which RLS applies to).
+venv/Scripts/python -m supportops.seed
+
 # Eval: not yet (M3).
 ```
 
-- Tests read `TEST_DATABASE_URL` (Neon `test` branch), never `DATABASE_URL` (dev): `backend/tests/conftest.py` swaps it in, because integration tests migrate down and up.
+- Tests read `TEST_DATABASE_URL` and `TEST_APP_DATABASE_URL` (Neon `test` branch), never the dev URLs: `backend/tests/conftest.py` swaps them in, because integration tests migrate down and up.
 - Background servers: start them with the Bash tool's `run_in_background`, not `( cmd & )` subshells, and stop them with PowerShell `Stop-Process`.
 
 <!-- learning-kit:start -->

@@ -28,7 +28,8 @@ def test_render_yaml() -> None:
     blocks = _env_var_blocks(text)
     secret_blocks = [b for b in blocks if "sync: false" in b]
     assert {b.split()[2] for b in secret_blocks} == {
-        "DATABASE_URL",
+        "JWT_SECRET",
+        "IP_HASH_SECRET",
         "SPIKE_ENABLED",
         "RERANKER_ENABLED",
     }
