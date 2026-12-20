@@ -157,7 +157,7 @@ The API runs on Render's free plan as a Docker image (ADR-0023). Render never bu
 
    The memory rows and image size appear in the job summary.
 2. **Push to `main`:** the image is pushed to GHCR as `ghcr.io/<owner>/supportops:<sha>`. When every job is green, the `deploy` job retags it as `:latest` and calls the Render deploy hook (secret `RENDER_DEPLOY_HOOK_URL`) with that SHA tag.
-3. **Render** runs the service from `render.yaml` (Blueprint). Secrets and flags (`JWT_SECRET`, `IP_HASH_SECRET`, `SPIKE_ENABLED`, `RERANKER_ENABLED`) are set in the Render dashboard, never in the repo. Set the two secrets **before** deploying: outside development the API refuses to start without them. Render has no database URL for now, so `/health` says `not_configured` and login gives 503.
+3. **Render** runs the service from `render.yaml` (Blueprint). Secrets and flags (`JWT_SECRET`, `IP_HASH_SECRET`, `SPIKE_ENABLED`, `RERANKER_ENABLED`) are set in the Render dashboard, never in the repo. Set the two secrets **before** deploying: outside development the API refuses to start without them. The image sets `APP_ENV=production`, so a host that forgets `APP_ENV` still gets Secure cookies and the secret checks. Local runs get `development` from `.env`, and `scripts/smoke_container.sh` passes `APP_ENV=development` explicitly. Render has no database URL for now, so `/health` says `not_configured` and login gives 503.
 
 One-time setup after the first `main` run: in GitHub → Packages, set the `supportops` package to **public** (GHCR packages start private and Render pulls without credentials). Then create the service from the Blueprint, set the env vars, and save its deploy hook URL as the `RENDER_DEPLOY_HOOK_URL` Actions secret.
 
@@ -191,5 +191,5 @@ Done once, as part of the Oracle deploy. Until then the `prod` branch stays empt
    venv/Scripts/python -m supportops.seed
    ```
    Both commands load the same settings as the API. With `APP_ENV=production` they therefore also need `JWT_SECRET` and `IP_HASH_SECRET` (at least 32 bytes each), from `.env` or the environment, although they don't use them.
-3. **Configure the host:** `APP_ENV=production`, `APP_DATABASE_URL` (the `supportops_app` URL), and new values for `JWT_SECRET` and `IP_HASH_SECRET`. Never give the host `DATABASE_URL`. Set `TRUSTED_PROXY_COUNT` to the number of proxies in front of the API, or every visitor shares one demo limit.
+3. **Configure the host:** `APP_ENV=production` (already the image's default), `APP_DATABASE_URL` (the `supportops_app` URL), and new values for `JWT_SECRET` and `IP_HASH_SECRET`. Never give the host `DATABASE_URL`. Set `TRUSTED_PROXY_COUNT` to the number of proxies in front of the API, or every visitor shares one demo limit.
 4. **Check:** `/health` says `"db":"ok"`, and "Try as customer" shows the sample orders. Close the shell from step 2.

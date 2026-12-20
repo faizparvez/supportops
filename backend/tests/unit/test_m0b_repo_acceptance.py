@@ -369,6 +369,12 @@ def test_ci_writes_image_size_to_summary() -> None:
     assert "GITHUB_STEP_SUMMARY" in image
 
 
+# SR1 (a host that forgets APP_ENV gets production settings; the smoke run opts in to development)
+def test_image_defaults_to_production_and_smoke_opts_out() -> None:
+    assert re.search(r"^\s+APP_ENV=production\b", dockerfile(), flags=re.MULTILINE)
+    assert "-e APP_ENV=development" in read("scripts/smoke_container.sh")
+
+
 # AC14 (R15.2, R15.5: HF offline, no swap hiding an OOM, OOM state checked)
 def test_smoke_script_disables_swap_and_checks_oom() -> None:
     script = read("scripts/smoke_container.sh")

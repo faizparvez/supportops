@@ -20,7 +20,8 @@
 #   ONNX_THREADS  onnxruntime threads (default: 1, the render.yaml production value)
 #   REPORT_ONLY   1 for report-only mode (default: 0)
 #   APP_DATABASE_URL  app-role DSN of the CI Postgres service (required; via --network host)
-# APP_ENV stays at the image's default (development), so the API starts without secrets here.
+# APP_ENV=development is passed explicitly: the image defaults to production, which would refuse
+# to start without JWT_SECRET and IP_HASH_SECRET.
 # Exit: gating mode non-zero on any failed check; report-only mode 0 once a row is written.
 set -euo pipefail
 
@@ -86,6 +87,7 @@ echo "== smoke: $IMAGE, RERANKER_ENABLED=$RERANKER, ONNX_THREADS=$ONNX_THREADS, 
 docker run -d --name "$NAME" --network host \
   --memory "$MEMORY_LIMIT" --memory-swap "$MEMORY_LIMIT" \
   -e PORT="$PORT" \
+  -e APP_ENV=development \
   -e SPIKE_ENABLED=true \
   -e RERANKER_ENABLED="$RERANKER" \
   -e ONNX_THREADS="$ONNX_THREADS" \

@@ -81,6 +81,45 @@ async def test_only_expired_demo_users_and_their_orders_go(
     assert await purge_expired_demo_users(app_engine, now) == 0
 
 
+# CR1 (one tenant's failure is logged and the next tenant is still cleaned; the run still fails)
+@pytest.mark.integration
+async def test_a_failing_tenant_does_not_stop_the_others(
+    app_engine: AsyncEngine,
+    seed_database: SeedDatabase,
+    owner_conn: psycopg.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    await seed_database()
+    now = datetime.now(UTC)
+    expired = {
+        tenant.id: await add_demo_customer(
+            app_engine, tenant, now=now, expires_at=now - timedelta(seconds=1)
+        )
+        for tenant in TENANTS
+    }
+    real = cleanup.delete_expired_demo_users
+    seen: list[UUID] = []
+
+    async def first_tenant_fails(session: Any, tenant_id: UUID, *, now: datetime) -> int:
+        seen.append(tenant_id)
+        if len(seen) == 1:
+            raise RuntimeError("forced tenant failure")
+        return await real(session, tenant_id, now=now)
+
+    monkeypatch.setattr(cleanup, "delete_expired_demo_users", first_tenant_fails)
+
+    with pytest.raises(RuntimeError, match="1 tenant"):
+        await purge_expired_demo_users(app_engine, now)
+
+    assert len(seen) == 2, "the second tenant was still tried"
+    rows = all_rows(owner_conn)
+    assert expired[seen[0]] in rows, "the failed tenant's transaction rolled back"
+    assert expired[seen[1]] not in rows, "the second tenant was cleaned"
+    assert "forced tenant failure" in caplog.text
+    assert str(seen[0]) in caplog.text
+
+
 # AC24, CI only (RLS could hide an orphan from the check above; a superuser sees every row)
 @pytest.mark.integration
 async def test_no_orphans_are_left(

@@ -88,10 +88,18 @@ async def test_all_login_failures_look_the_same(
             assert SESSION_COOKIE not in client.cookies, case
 
 
-# R44 (argon2 cost grows with input, so a huge password is refused before hashing)
-async def test_an_oversized_password_is_rejected(api_app: FastAPI) -> None:
+# R44, SR2 (oversized fields are refused before any database or argon2 work)
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"password": "x" * 129},
+        {"tenant": "t" * 65},
+        {"email": "e" * 243 + "@example.com"},  # 255 characters
+    ],
+)
+async def test_oversized_fields_are_rejected(api_app: FastAPI, changes: dict[str, str]) -> None:
     async with api_client(api_app) as client:
-        assert (await log_in(client, password="x" * 129)).status_code == 422
+        assert (await log_in(client, **changes)).status_code == 422
 
 
 # AC15 (login replaces the CSRF token: the old one was bound to "no session")

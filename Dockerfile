@@ -57,7 +57,10 @@ COPY --from=builder /app/.models /app/.models
 
 # Declared last: a new commit SHA only changes the layers below, not the cached ones above.
 ARG GIT_SHA
+# APP_ENV=production: a host that forgets APP_ENV gets the safe settings (Secure cookies, required
+# secrets, no localhost CORS), never the development ones (SR1). Local runs opt in via .env.
 ENV PATH=/opt/venv/bin:$PATH \
+    APP_ENV=production \
     MODELS_DIR=/app/.models \
     HF_HUB_OFFLINE=1 \
     GIT_SHA=$GIT_SHA \

@@ -37,8 +37,9 @@ class CsrfToken(BaseModel):
 
 
 class LoginRequest(BaseModel):
-    tenant: str
-    email: str
+    # Bounded so oversized input is refused (422) before any database or argon2 work (SR2).
+    tenant: str = Field(max_length=64)
+    email: str = Field(max_length=254)  # RFC 5321's maximum address length
     password: str = Field(max_length=128)
 
 
