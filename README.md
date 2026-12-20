@@ -59,8 +59,9 @@ Use two terminals.
 
 ```bash
 # API on http://localhost:8000. --loop is required: see "Windows notes".
+# --no-proxy-headers: the app reads X-Forwarded-For itself, and only from trusted proxies.
 venv/Scripts/python -m uvicorn supportops.main:app --reload --reload-dir backend/src \
-  --loop supportops.eventloop:selector_loop
+  --loop supportops.eventloop:selector_loop --no-proxy-headers
 
 # SPA on http://localhost:5173
 cd frontend && npm run dev

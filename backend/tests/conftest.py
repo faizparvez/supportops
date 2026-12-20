@@ -2,21 +2,24 @@
 
 import asyncio
 import os
-from collections.abc import AsyncIterator, Callable, Iterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 
 import psycopg
 import pytest
 from alembic import command
 from alembic.config import Config
+from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from support.leaks import LeakCounter
-from support.settings import TEST_IP_HASH_SECRET, TEST_JWT_SECRET
-from support.tenants import TwoTenants, insert_two_tenants
+from support.settings import TEST_IP_HASH_SECRET, TEST_JWT_SECRET, make_settings
+from support.tenants import TwoTenants, empty_database, insert_two_tenants
 from supportops.config import Settings, get_settings
 from supportops.db.engine import build_engine, to_libpq_url
 from supportops.eventloop import selector_loop
+from supportops.seed.seeder import seed
 
 # Point the whole process (app code + Alembic env.py) at the TEST database before anything
 # reads settings. Real environment variables beat .env in pydantic-settings, so this wins
@@ -134,3 +137,39 @@ async def superuser_engine(
     engine = build_engine(superuser_database_url)
     yield engine
     await engine.dispose()
+
+
+@pytest.fixture
+def api_settings(app_database_url: str, migrated: None) -> Settings:
+    """Settings for an app that uses the test database as the app role, like production."""
+    return make_settings(app_database_url=app_database_url)
+
+
+@pytest.fixture
+async def api_app(api_settings: Settings) -> AsyncIterator[FastAPI]:
+    """The real app. httpx doesn't run the lifespan, so its engine is disposed here."""
+    # Imported here: supportops.main builds its own app from the environment on import, which
+    # must happen after the lines at the top of this file have switched it to the test database.
+    from supportops.main import create_app
+
+    app = create_app(api_settings)
+    yield app
+    await app.state.database.engine.dispose()
+
+
+SeedDatabase = Callable[..., Awaitable[None]]
+
+
+@pytest.fixture
+def seed_database(database_url: str, owner_conn: psycopg.Connection) -> SeedDatabase:
+    """Empty the database and run the real seeder, optionally with a clock in the past."""
+
+    async def run(now: datetime | None = None) -> None:
+        empty_database(owner_conn)
+        engine = build_engine(database_url)
+        try:
+            await seed(engine, admin_password="x" * 20, now=now or datetime.now(UTC))
+        finally:
+            await engine.dispose()
+
+    return run

@@ -75,4 +75,5 @@ EXPOSE 10000
 
 # CMD, not ENTRYPOINT, so `docker run <image> id -u` runs `id` (CI check).
 # `exec` makes uvicorn PID 1, so it receives SIGTERM directly. One worker: 512 MB is the budget.
-CMD ["sh", "-c", "exec uvicorn supportops.main:app --host 0.0.0.0 --port \"$PORT\" --workers 1"]
+# --no-proxy-headers: the app reads X-Forwarded-For itself, using TRUSTED_PROXY_COUNT.
+CMD ["sh", "-c", "exec uvicorn supportops.main:app --host 0.0.0.0 --port \"$PORT\" --workers 1 --no-proxy-headers"]

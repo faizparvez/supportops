@@ -82,7 +82,8 @@ export UV_PROJECT_ENVIRONMENT=venv && uv sync          # Python 3.13 + locked de
 (cd frontend && npm install)
 
 # Run (two processes). --loop is required on Windows (psycopg async needs a Selector loop).
-venv/Scripts/python -m uvicorn supportops.main:app --reload --reload-dir backend/src --loop supportops.eventloop:selector_loop
+# --no-proxy-headers: the app itself decides which X-Forwarded-For entry to trust (R32).
+venv/Scripts/python -m uvicorn supportops.main:app --reload --reload-dir backend/src --loop supportops.eventloop:selector_loop --no-proxy-headers
 (cd frontend && npm run dev)                            # http://localhost:5173
 
 # Everything CI runs

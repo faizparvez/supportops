@@ -295,7 +295,9 @@ def test_spike_off_process_imports_no_heavy_library(tmp_path: Path, spike_env: s
         "asyncio.run(main())\n"
         f"print(','.join(m for m in {heavy!r} if m in sys.modules))\n"
     )
-    env = {k: v for k, v in os.environ.items() if k not in ("SPIKE_ENABLED", "DATABASE_URL")}
+    # No database either, or the lifespan would start the demo cleanup against the test branch.
+    unset = ("SPIKE_ENABLED", "DATABASE_URL", "APP_DATABASE_URL")
+    env = {k: v for k, v in os.environ.items() if k not in unset}
     if spike_env is not None:
         env["SPIKE_ENABLED"] = spike_env
 

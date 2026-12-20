@@ -5,13 +5,16 @@ the data, so it gets its own tests.
 """
 
 from datetime import timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
+from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from support.api import api_client, session_token, use_session
 from support.leaks import LeakCounter
-from support.tenants import SHARED_IP_HASH, TwoTenants
+from support.tenants import SHARED_IP_HASH, SeededUser, TwoTenants
+from supportops.config import Settings
 from supportops.db.repositories import orders, users
 from supportops.db.session import tenant_session
 
@@ -73,3 +76,57 @@ async def test_copy_orders_gives_the_new_customer_separate_rows(
         assert [
             (i.sku, i.name, i.size, i.qty, i.price_cents, i.final_sale) for i in copy.items
         ] == [(i.sku, i.name, i.size, i.qty, i.price_cents, i.final_sale) for i in original.items]
+
+
+async def orders_over_http(app: FastAPI, token: str, params: dict[str, str]) -> set[UUID]:
+    async with api_client(app) as client:
+        use_session(client, token)
+        response = await client.get("/orders", params=params)
+    assert response.status_code == 200
+    return {UUID(order["id"]) for order in response.json()}
+
+
+def order_ids(user: SeededUser) -> set[UUID]:
+    return {order.id for order in user.orders}
+
+
+# AC9 (the IDs come from the session, so asking for someone else's changes nothing)
+async def test_get_orders_ignores_customer_and_tenant_parameters(
+    api_app: FastAPI,
+    api_settings: Settings,
+    two_tenants: TwoTenants,
+    leak_counter: LeakCounter,
+) -> None:
+    a, b, a1, a2 = two_tenants.a, two_tenants.b, two_tenants.a1, two_tenants.a2
+    token = session_token(api_settings, tenant_id=a.id, user_id=a2.id)
+    attempts = {
+        "no parameters": {},
+        "A1's customer ID": {"customer_id": str(a1.id)},
+        "B1's customer and tenant ID": {
+            "customer_id": str(two_tenants.b1.id),
+            "tenant_id": str(b.id),
+        },
+    }
+
+    for label, params in attempts.items():
+        returned = await orders_over_http(api_app, token, params)
+
+        foreign = (a.ids("orders") - order_ids(a2)) | b.ids("orders")
+        assert leak_counter.record(f"GET /orders ({label})", returned, foreign) == 0
+        assert returned == order_ids(a2)
+
+
+# AC9 (a session can't mix tenants, but if one did, both layers still return nothing)
+async def test_get_orders_for_another_tenants_customer_is_empty(
+    api_app: FastAPI,
+    api_settings: Settings,
+    two_tenants: TwoTenants,
+    leak_counter: LeakCounter,
+) -> None:
+    b = two_tenants.b
+    token = session_token(api_settings, tenant_id=two_tenants.a.id, user_id=two_tenants.b1.id)
+
+    returned = await orders_over_http(api_app, token, {})
+
+    assert leak_counter.record("GET /orders (mixed session)", returned, b.ids("orders")) == 0
+    assert returned == set()

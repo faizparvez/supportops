@@ -193,3 +193,23 @@ def snapshot(conn: psycopg.Connection, tenant_id: UUID) -> dict[UUID, str]:
             query = sql.SQL("SELECT id, t::text FROM {} AS t WHERE tenant_id = %s")
             rows.update(conn.execute(query.format(sql.Identifier(table)), (tenant_id,)).fetchall())
     return rows
+
+
+def empty_database(conn: psycopg.Connection) -> None:
+    """Remove every row; TRUNCATE ignores RLS, so this needs no tenant."""
+    conn.execute("TRUNCATE tenants, users, orders, order_items")
+
+
+def count_rows(conn: psycopg.Connection) -> dict[str, int]:
+    """Rows per table over all tenants. Set per tenant, because RLS applies to the owner too."""
+    counts = dict.fromkeys(("tenants", *TENANT_TABLES), 0)
+    with conn.transaction():
+        tenant_ids = [row[0] for row in conn.execute("SELECT id FROM tenants").fetchall()]
+        counts["tenants"] = len(tenant_ids)
+        for tenant_id in tenant_ids:
+            set_tenant(conn, tenant_id)
+            for table in TENANT_TABLES:
+                query = sql.SQL("SELECT count(*) FROM {} WHERE tenant_id = %s")
+                row = conn.execute(query.format(sql.Identifier(table)), (tenant_id,)).fetchone()
+                counts[table] += row[0] if row else 0
+    return counts
