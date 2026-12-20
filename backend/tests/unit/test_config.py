@@ -1,17 +1,34 @@
+import logging
 from pathlib import Path
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
+from support.settings import TEST_IP_HASH_SECRET, TEST_JWT_SECRET
 from supportops.config import Settings
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SPIKE_VARS = ("SPIKE_ENABLED", "RERANKER_ENABLED", "MODELS_DIR", "ONNX_THREADS")
+M1_VARS = (
+    "APP_ENV",
+    "APP_DATABASE_URL",
+    "TEST_APP_DATABASE_URL",
+    "TEST_SUPERUSER_DATABASE_URL",
+    "JWT_SECRET",
+    "IP_HASH_SECRET",
+    "SESSION_TTL_HOURS",
+    "DEMO_CUSTOMERS_PER_HOUR",
+    "TRUSTED_PROXY_COUNT",
+    "CLEANUP_INTERVAL_MINUTES",
+    "SEED_ADMIN_PASSWORD",
+)
+SECRETS = {"jwt_secret": TEST_JWT_SECRET, "ip_hash_secret": TEST_IP_HASH_SECRET}
 
 
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in (*SPIKE_VARS, "GIT_SHA"):
+    for name in (*SPIKE_VARS, *M1_VARS, "GIT_SHA"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -49,8 +66,8 @@ def test_onnx_threads_zero_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def cors_settings(app_env: str, cors_origins: list[str] | None = None) -> Settings:
-    """Settings with only APP_ENV and CORS_ORIGINS set, ignoring .env and the process env."""
-    values: dict[str, object] = {"app_env": app_env}
+    """Settings with only APP_ENV, the secrets and CORS_ORIGINS set, ignoring .env."""
+    values: dict[str, object] = {"app_env": app_env, **SECRETS}
     if cors_origins is not None:
         values["cors_origins"] = cors_origins
     return Settings(_env_file=None, **values)  # type: ignore[call-arg, arg-type]
@@ -94,3 +111,112 @@ def test_spike_variable_documented_in_env_example(name: str) -> None:
     text = (REPO_ROOT / ".env.example").read_text(encoding="utf-8")
 
     assert f"\n{name}=" in text
+
+
+# ---------- M1 settings (spec 02: R15, R23, R30, R32, R33, R39, R40) ----------
+
+
+def bare_settings(**values: Any) -> Settings:
+    """Settings from the arguments only; clean_env has removed the process variables."""
+    return Settings(_env_file=None, **values)  # type: ignore[call-arg]
+
+
+def test_m1_settings_defaults() -> None:
+    settings = bare_settings()
+
+    assert settings.app_database_url is None
+    assert settings.test_app_database_url is None
+    assert settings.test_superuser_database_url is None
+    assert settings.session_ttl_hours == 24
+    assert settings.demo_customers_per_hour == 5
+    assert settings.trusted_proxy_count == 0
+    assert settings.cleanup_interval_minutes == 360
+    assert settings.seed_admin_password is None
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("session_ttl_hours", 0),
+        ("demo_customers_per_hour", 0),
+        ("trusted_proxy_count", -1),
+        ("cleanup_interval_minutes", 9),  # Neon sleeps after 5 idle minutes
+    ],
+)
+def test_m1_settings_reject_values_below_the_minimum(field: str, value: int) -> None:
+    with pytest.raises(ValidationError, match=field):
+        bare_settings(**{field: value})
+
+
+def test_blank_urls_and_password_mean_not_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    names = (
+        "APP_DATABASE_URL",
+        "TEST_APP_DATABASE_URL",
+        "TEST_SUPERUSER_DATABASE_URL",
+        "SEED_ADMIN_PASSWORD",
+    )
+    for name in names:
+        monkeypatch.setenv(name, "")
+
+    settings = bare_settings()
+
+    assert [getattr(settings, name.lower()) for name in names] == [None] * len(names)
+
+
+# AC30
+@pytest.mark.parametrize("app_env", ["production", "test", "staging"])
+@pytest.mark.parametrize("field", ["jwt_secret", "ip_hash_secret"])
+@pytest.mark.parametrize("value", [None, "", "short-but-recognisable", "x" * 31])
+def test_bad_secret_outside_development_is_refused_without_printing_it(
+    app_env: str, field: str, value: str | None
+) -> None:
+    with pytest.raises(ValidationError) as caught:
+        bare_settings(app_env=app_env, **{**SECRETS, field: value})
+
+    message = str(caught.value)
+    assert f"{field.upper()} must be at least 32 bytes" in message
+    if value:
+        assert value not in message
+    for secret in SECRETS.values():
+        assert secret not in message
+
+
+# AC30
+def test_secret_length_is_counted_in_bytes() -> None:
+    settings = bare_settings(app_env="production", **{**SECRETS, "jwt_secret": "é" * 16})
+
+    assert settings.jwt_secret is not None
+
+
+# AC30 (a different field failing must not print the secrets either)
+def test_unrelated_validation_error_does_not_print_secrets() -> None:
+    with pytest.raises(ValidationError) as caught:
+        bare_settings(app_env="production", **SECRETS, cors_origins=["http://localhost:5173"])
+
+    for secret in SECRETS.values():
+        assert secret not in str(caught.value)
+
+
+# AC30
+def test_development_replaces_missing_secrets_and_warns(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING, logger="supportops.config"):
+        first, second = bare_settings(), bare_settings()
+
+    assert first.jwt_secret is not None and first.ip_hash_secret is not None
+    assert second.jwt_secret is not None
+    assert len(first.jwt_secret.get_secret_value().encode()) >= 32
+    assert first.jwt_secret != first.ip_hash_secret
+    assert first.jwt_secret != second.jwt_secret, "random for each process, not a constant"
+    for name in ("JWT_SECRET", "IP_HASH_SECRET"):
+        assert name in caplog.text
+    assert first.jwt_secret.get_secret_value() not in caplog.text
+
+
+def test_development_keeps_configured_secrets_without_a_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    settings = bare_settings(**SECRETS)
+
+    assert settings.jwt_secret is not None
+    assert settings.jwt_secret.get_secret_value() == TEST_JWT_SECRET
+    assert "SECRET" not in caplog.text

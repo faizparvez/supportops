@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-11-28
 - **Revised:** 2026-11-28 (plan 02: one-click customer login creates an ephemeral demo customer; the demo admin cannot upload)
+- **Revised:** 2026-12-20 (M1: the cookie settings are superseded by ADR-0024: same-origin SPA, `SameSite=Lax`, and a CSRF token bound to the session.)
 
 ## Context
 

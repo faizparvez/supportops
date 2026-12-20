@@ -129,11 +129,11 @@ async def run_spike(settings: Settings, started_at: float) -> SpikeReport:
         "presidio_analyze",
         lambda: steps.analyze_once(_built(init["presidio"], analyzer, "presidio")),
     )
-    database_url = settings.database_url
+    database_url = settings.app_database_url
     if database_url is None:
         workload["db"] = SKIPPED
     else:
-        # The URL is converted inside the step: a malformed DATABASE_URL must be reported as the
+        # The URL is converted inside the step: a malformed URL must be reported as the
         # db step's error (R11), not raised out of the lifespan, where it would stop the app.
         workload["db"], _ = await run_step(
             "db", lambda: steps.db_round_trip(to_libpq_url(database_url))

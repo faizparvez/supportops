@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-11-28
 - **Revised:** 2026-11-28 (verification review: the daily budget is now token-based and counted per LLM call)
+- **Revised:** 2026-12-20 (M1: the per-IP demo-customer cap is counted on `users` rows by a keyed `ip_hash`, not in `rate_counters`, which stays planned for the general limits.)
 
 ## Context
 

@@ -7,6 +7,7 @@
 - **Revised:** 2026-12-13 (M0a: `GET /health` always returns 200 and reports the database in a separate `db` field. See "Health check contract" below.)
 - **Revised:** 2026-12-17 (M0b: CI measurements recorded; the switch trigger fired; Oracle planned before M2. The host switch itself will be a new ADR superseding this one's host decision.)
 - **Revised:** 2026-12-15 (M0b: free-instance limits confirmed in the Render dashboard; the trigger is defined as peak RSS against 460.8 MiB; the deploy pipeline is GHCR plus a deploy hook; health timeouts tightened to 3 s connect / 4 s overall.)
+- **Revised:** 2026-12-20 (M1: ADR-0024 makes the SPA same-origin, served by FastAPI at launch, so the Cloudflare Pages lines below no longer apply.)
 
 ## Context
 

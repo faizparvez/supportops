@@ -6,11 +6,10 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy.exc import ArgumentError
 
 from supportops.api import health, spike
 from supportops.config import Settings, get_settings
-from supportops.db.engine import get_engine
+from supportops.db.engine import Database, open_database
 
 
 @asynccontextmanager
@@ -25,14 +24,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
         app.state.spike_report = await run_spike(settings, started)
     yield
-    # Close the DB pool so connections are not left open on Neon. A malformed DATABASE_URL means
-    # no engine was ever built (it raises here too), so there is nothing to close.
-    try:
-        engine = get_engine()
-    except ArgumentError:
-        return
-    if engine is not None:
-        await engine.dispose()
+    # Close the DB pool so connections are not left open on Neon.
+    database: Database = app.state.database
+    if database.engine is not None:
+        await database.engine.dispose()
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -40,6 +35,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     app = FastAPI(title="SupportOps API", version="0.1.0", lifespan=lifespan)
     app.state.settings = settings
+    # Built from this app's own settings, so two apps never share a database by accident (R39).
+    app.state.database = open_database(settings)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins or [],

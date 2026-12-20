@@ -1,11 +1,18 @@
 """Application settings, read from environment variables (and `.env` in development)."""
 
+import logging
+import secrets
 from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+logger = logging.getLogger(__name__)
+
+# HS256 and HMAC-SHA256 keys should be at least as long as the hash output (RFC 7518 §3.2).
+MIN_SECRET_BYTES = 32
 
 DEV_CORS_ORIGINS = ["http://localhost:5173"]
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}  # noqa: S104 - a hostname to reject
@@ -14,15 +21,27 @@ LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}  # noqa: S104 - a hos
 class Settings(BaseSettings):
     """Typed config so a missing or malformed variable fails at startup, not mid-request."""
 
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        # Pydantic prints the rejected input by default, which here could be a secret or a DSN.
+        hide_input_in_errors=True,
+    )
 
     app_env: str = "development"
+    # Owner role: migrations and the seeder only, never the running API (R9).
     # SQLAlchemy URL using the psycopg 3 driver, e.g. postgresql+psycopg://user:pw@host/db.
-    # Optional so the API can boot (and report "not_configured") before a database exists.
     database_url: str | None = None
+    # App role (supportops_app), which row-level security applies to: the only URL the API uses.
+    # Optional so the API can boot (and report "not_configured") before a database exists.
+    app_database_url: str | None = None
     # Only the test suite reads this (backend/tests/conftest.py): a separate Neon `test` branch,
     # so tests that migrate up/down can never touch the dev database.
     test_database_url: str | None = None
+    test_app_database_url: str | None = None
+    # CI only: proves the repository filters work even when RLS is bypassed.
+    test_superuser_database_url: str | None = None
     # Unset = the Vite dev server in development, no origin at all anywhere else.
     cors_origins: list[str] | None = None
 
@@ -37,7 +56,31 @@ class Settings(BaseSettings):
     # Commit SHA baked in by the image build, so /spike can say which build was measured.
     git_sha: str | None = None
 
-    @field_validator("database_url", "test_database_url", mode="before")
+    # Signs session JWTs and CSRF tokens. Optional here; require_secrets() applies the real rule.
+    jwt_secret: SecretStr | None = None
+    # Keys the HMAC of client IPs, so a stored hash can't be reversed by trying every address.
+    ip_hash_secret: SecretStr | None = None
+    session_ttl_hours: int = Field(default=24, ge=1)
+    # New demo customers allowed per client IP per hour.
+    demo_customers_per_hour: int = Field(default=5, ge=1)
+    # Proxies in front of the API that append to X-Forwarded-For; 0 = ignore the header.
+    trusted_proxy_count: int = Field(default=0, ge=0)
+    # Each run wakes Neon, so the minimum stays above its 5-minute idle timeout.
+    cleanup_interval_minutes: int = Field(default=360, ge=10)
+    # Checked by the seeder, not at API startup: the API never needs it.
+    seed_admin_password: SecretStr | None = None
+
+    @field_validator(
+        "database_url",
+        "app_database_url",
+        "test_database_url",
+        "test_app_database_url",
+        "test_superuser_database_url",
+        "jwt_secret",
+        "ip_hash_secret",
+        "seed_admin_password",
+        mode="before",
+    )
     @classmethod
     def empty_is_none(cls, value: object) -> object:
         """`DATABASE_URL=` (blank, as in .env.example) means "not configured", not an empty URL."""
@@ -56,6 +99,29 @@ class Settings(BaseSettings):
             if local:
                 msg = f"CORS_ORIGINS has local origins {local}, only allowed in development"
                 raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
+    def require_secrets(self) -> "Settings":
+        """Refuse to start with weak signing keys outside development (R40).
+
+        In development a missing key becomes a random one, so a fresh clone runs without setup
+        and no default secret exists in the code that could be deployed by mistake.
+        """
+        for field in ("jwt_secret", "ip_hash_secret"):
+            secret: SecretStr | None = getattr(self, field)
+            name = field.upper()
+            if self.app_env != "development":
+                if secret is None or len(secret.get_secret_value().encode()) < MIN_SECRET_BYTES:
+                    raise ValueError(
+                        f"{name} must be at least {MIN_SECRET_BYTES} bytes "
+                        "when APP_ENV is not development"
+                    )
+            elif secret is None:
+                setattr(self, field, SecretStr(secrets.token_urlsafe(MIN_SECRET_BYTES)))
+                logger.warning(
+                    "%s is not set: using a random one, so sessions end on every restart", name
+                )
         return self
 
 

@@ -12,6 +12,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from supportops.config import get_settings
+from supportops.db.models import Base
 from supportops.eventloop import selector_loop
 
 config = context.config
@@ -21,8 +22,8 @@ if config.config_file_name is not None:
     # which hides app logs (e.g. supportops.*) whenever migrations run in the same process.
     fileConfig(config.config_file_name, disable_existing_loggers=False)
 
-# Set to the models' Base.metadata once models exist (M1) to enable --autogenerate.
-target_metadata = None
+# The models' metadata, so `revision --autogenerate` and `alembic check` can compare schemas.
+target_metadata = Base.metadata
 
 
 def database_url() -> str:

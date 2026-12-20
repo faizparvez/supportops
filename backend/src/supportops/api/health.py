@@ -3,12 +3,13 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from functools import partial
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
 
-from supportops.db.engine import get_engine, ping
+from supportops.db.engine import Database, ping
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["health"])
@@ -26,31 +27,28 @@ class HealthResponse(BaseModel):
     db: DbStatus
 
 
-async def check_db() -> DbStatus:
+async def check_db(database: Database) -> DbStatus:
     """Report whether the database answers, without leaking error details to the client."""
-    try:
-        # Building the engine parses DATABASE_URL, so a malformed URL raises here: it must be
-        # a "db": "error", not a 500 (Render would mark the whole service down).
-        engine = get_engine()
-    except Exception:
-        logger.exception("Health check: could not create the database engine")
+    if database.config_error:
+        # Already logged at startup. It must be a "db": "error", not a 500 (Render would mark
+        # the whole service down).
         return "error"
-    if engine is None:
+    if database.engine is None:
         return "not_configured"
     try:
         # Belt and braces over connect_timeout: a health probe must answer even if the DB hangs
         # mid-query (Render marks the service down if /health itself times out).
         async with asyncio.timeout(PING_TIMEOUT_SECONDS):
-            await ping(engine)
+            await ping(database.engine)
     except Exception:
         logger.exception("Health check: database ping failed")
         return "error"
     return "ok"
 
 
-def get_db_check() -> DbCheck:
+def get_db_check(request: Request) -> DbCheck:
     """Dependency seam: tests override this to fake the DB result without a database."""
-    return check_db
+    return partial(check_db, request.app.state.database)
 
 
 @router.get("/health")

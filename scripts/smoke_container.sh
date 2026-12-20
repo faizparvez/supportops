@@ -19,7 +19,8 @@
 #   MEMORY_LIMIT  docker --memory value (default: 512m)
 #   ONNX_THREADS  onnxruntime threads (default: 1, the render.yaml production value)
 #   REPORT_ONLY   1 for report-only mode (default: 0)
-#   DATABASE_URL  DSN of the CI Postgres service (required; reached via --network host)
+#   APP_DATABASE_URL  app-role DSN of the CI Postgres service (required; via --network host)
+# APP_ENV stays at the image's default (development), so the API starts without secrets here.
 # Exit: gating mode non-zero on any failed check; report-only mode 0 once a row is written.
 set -euo pipefail
 
@@ -33,7 +34,7 @@ RERANKER="$2"
 MEMORY_LIMIT="${MEMORY_LIMIT:-512m}"
 ONNX_THREADS="${ONNX_THREADS:-1}"
 REPORT_ONLY="${REPORT_ONLY:-0}"
-: "${DATABASE_URL:?DATABASE_URL must be set (the CI Postgres service)}"
+: "${APP_DATABASE_URL:?APP_DATABASE_URL must be set (the CI Postgres service)}"
 PORT=8080
 BASE_URL="http://localhost:$PORT"
 WAIT_SECONDS=180
@@ -89,7 +90,7 @@ docker run -d --name "$NAME" --network host \
   -e RERANKER_ENABLED="$RERANKER" \
   -e ONNX_THREADS="$ONNX_THREADS" \
   -e HF_HUB_OFFLINE=1 \
-  -e DATABASE_URL="$DATABASE_URL" \
+  -e APP_DATABASE_URL="$APP_DATABASE_URL" \
   "$IMAGE" > /dev/null
 
 # Wait for /health 200 with "db":"ok". Fail early if the container stops (OOM kill or crash).

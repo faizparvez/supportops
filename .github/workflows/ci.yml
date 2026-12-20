@@ -21,7 +21,12 @@ jobs:
     env:
       UV_PROJECT_ENVIRONMENT: venv
       # Integration tests run against the service container below (never a real Neon branch).
-      TEST_DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/supportops_test
+      # Three roles (scripts/ci_create_roles.sql): the owner migrates and seeds fixtures, the app
+      # role is what RLS applies to, and the superuser proves the repository filters work alone.
+      TEST_DATABASE_URL: postgresql+psycopg://supportops_owner:supportops_owner@localhost:5432/supportops_test
+      TEST_APP_DATABASE_URL: postgresql+psycopg://supportops_app:supportops_app@localhost:5432/supportops_test
+      TEST_SUPERUSER_DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/supportops_test
+      LEAK_REPORT: leak-report.json
     services:
       postgres:
         image: pgvector/pgvector:pg17
@@ -59,8 +64,20 @@ jobs:
       - name: Types (mypy)
         run: venv/bin/python -m mypy
 
+      - name: Create the owner and app roles
+        # As postgres, inside the service container, so psql is the server's own version.
+        run: >-
+          docker exec -i "${{ job.services.postgres.id }}"
+          psql -v ON_ERROR_STOP=1 -U postgres -d supportops_test
+          < scripts/ci_create_roles.sql
+
       - name: Tests (unit + integration)
         run: venv/bin/python -m pytest
+
+      # !cancelled(): the count is reported even when a test failed.
+      - name: Cross-tenant leak count (must be 0)
+        if: ${{ !cancelled() }}
+        run: venv/bin/python scripts/check_leaks.py "$LEAK_REPORT"
 
   frontend:
     name: Frontend (eslint, tsc, vitest, build)
@@ -92,8 +109,9 @@ jobs:
       packages: write
     env:
       # The smoke container reaches this service via --network host. SQLAlchemy-style URL, like
-      # the app's DATABASE_URL; the spike converts it to libpq form itself.
-      DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/supportops_test
+      # the app's APP_DATABASE_URL; the spike converts it to libpq form itself. Only the app role:
+      # the running API is never given the owner's URL.
+      APP_DATABASE_URL: postgresql+psycopg://supportops_app:supportops_app@localhost:5432/supportops_test
     services:
       postgres:
         image: pgvector/pgvector:pg17
@@ -150,6 +168,13 @@ jobs:
             [ "$found" = 0 ] && echo "ok: no .env, venv/ or frontend/ in /app"
             exit "$found"
           '
+
+      - name: Create the owner and app roles
+        # As postgres, inside the service container, so psql is the server's own version.
+        run: >-
+          docker exec -i "${{ job.services.postgres.id }}"
+          psql -v ON_ERROR_STOP=1 -U postgres -d supportops_test
+          < scripts/ci_create_roles.sql
 
       # ONNX_THREADS=1 matches render.yaml (Render free has 0.1 CPU) in every run.
       # Gate (spec R16, amended 2026-12-17): the full spike, reranker on, must pass with no OOM.
