@@ -264,8 +264,8 @@ jobs:
           RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
         run: |
           if [[ -z "$RENDER_DEPLOY_HOOK_URL" ]]; then
-            echo "RENDER_DEPLOY_HOOK_URL not set"
-            exit 1
+            echo "::warning::RENDER_DEPLOY_HOOK_URL not set; skipping Render deploy"
+            exit 0
           fi
           img="ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_SHA}"
           # Render requires imgURL URL-encoded; all of it but the tag must match the service's image.

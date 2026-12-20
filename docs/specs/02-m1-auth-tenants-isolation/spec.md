@@ -127,6 +127,7 @@ The author's request wins over the docs below. R38 covers the doc updates.
 - **R40** Outside development, the API shall refuse to start if the JWT secret or the IP-hash secret is missing or shorter than 32 bytes. In development, a missing secret shall be replaced by a random one for that process, with a warning in the log.
 
 - **R46** Render is a throwaway host until the Oracle deploy, so this feature shall leave `prod` unmigrated. The API shall start on Render with `APP_ENV`, `JWT_SECRET` and `IP_HASH_SECRET` set and no database URL. `render.yaml` shall declare the two secrets without values and no longer declare `DATABASE_URL`. The README shall have a "Production database setup" section (create the app role with SQL, migrate, seed), which the Oracle deploy feature will run once.
+  - No Render service exists yet, so the Render dashboard steps are N/A; the CI deploy step now skips without the hook secret.
 
 **Tests and CI**
 

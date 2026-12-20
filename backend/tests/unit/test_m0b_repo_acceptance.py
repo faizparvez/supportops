@@ -391,6 +391,8 @@ def test_ci_deploy_runs_after_ci_on_main_with_secret_hook() -> None:
     assert "secrets.RENDER_DEPLOY_HOOK_URL" in deploy
     assert "imgURL" in deploy
     assert "${GITHUB_SHA}" in deploy
+    # No hook configured (no Render service): warn and skip, don't fail the run on main.
+    assert re.search(r"::warning::RENDER_DEPLOY_HOOK_URL not set[^\n]*\n\s*exit 0\b", deploy)
 
 
 # Security: least privilege (only registry jobs get packages: write)
