@@ -1,4 +1,5 @@
-"""Delete expired demo users, so the public demo doesn't fill the database (R33, R34)."""
+"""Delete expired demo users and old rate-limit windows, so the public demo doesn't fill the
+database (R33, R34; spec 04, R29)."""
 
 import asyncio
 import logging
@@ -9,8 +10,12 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from supportops.db.repositories.tenants import list_tenant_ids
 from supportops.db.repositories.users import delete_expired_demo_users
 from supportops.db.session import tenant_session, transaction
+from supportops.ratelimit.counters import prune
 
 logger = logging.getLogger(__name__)
+
+# The longest counter window is one UTC day; two days keeps yesterday's for anyone looking.
+COUNTER_RETENTION = timedelta(days=2)
 
 
 async def purge_expired_demo_users(engine: AsyncEngine, now: datetime) -> int:
@@ -37,12 +42,26 @@ async def purge_expired_demo_users(engine: AsyncEngine, now: datetime) -> int:
     return deleted
 
 
+async def run_cleanup(engine: AsyncEngine, now: datetime) -> None:
+    """One cleanup run: purge expired demo users, then prune old counter windows.
+
+    Each step has its own try and transaction, so a failure in one doesn't stop the other.
+    """
+    try:
+        deleted = await purge_expired_demo_users(engine, now)
+        logger.info("Demo cleanup: deleted %d expired users", deleted)
+    except Exception:  # not CancelledError, which must end the loop at shutdown
+        logger.exception("Demo cleanup failed; retrying at the next interval")
+    try:
+        async with transaction(engine) as session:
+            pruned = await prune(session, before=now - COUNTER_RETENTION)
+        logger.info("Demo cleanup: pruned %d old rate-limit windows", pruned)
+    except Exception:
+        logger.exception("Pruning rate-limit windows failed; retrying at the next interval")
+
+
 async def cleanup_loop(engine: AsyncEngine, interval: timedelta) -> None:
-    """Purge now, then once per interval, until cancelled. A failed run waits for the next one."""
+    """Clean up now, then once per interval, until cancelled. A failed step waits for the next."""
     while True:
-        try:
-            deleted = await purge_expired_demo_users(engine, datetime.now(UTC))
-            logger.info("Demo cleanup: deleted %d expired users", deleted)
-        except Exception:  # not CancelledError, which must end the loop at shutdown
-            logger.exception("Demo cleanup failed; retrying at the next interval")
+        await run_cleanup(engine, datetime.now(UTC))
         await asyncio.sleep(interval.total_seconds())

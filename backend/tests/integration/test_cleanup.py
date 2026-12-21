@@ -6,7 +6,7 @@ The task tests that replace the purge need no database, so only the others are i
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
@@ -16,6 +16,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from support.api import api_client
+from support.counters import reset_rate_counters
 from support.settings import make_settings
 from support.tenants import insert_conversation, insert_message, set_tenant, snapshot
 from supportops.config import Settings
@@ -24,7 +25,7 @@ from supportops.db.repositories.orders import copy_orders
 from supportops.db.repositories.users import create_demo_customer
 from supportops.db.session import tenant_session
 from supportops.demo import cleanup
-from supportops.demo.cleanup import cleanup_loop, purge_expired_demo_users
+from supportops.demo.cleanup import cleanup_loop, purge_expired_demo_users, run_cleanup
 from supportops.main import create_app
 from supportops.seed.data import PLANLOOM, VELOURA, SampleTenant
 
@@ -312,3 +313,90 @@ async def test_the_first_run_is_immediate_and_then_waits(
     assert len(runs) == 1
     assert runs[0].tzinfo is not None
     assert "3" in caplog.text
+
+
+# ---------- Old rate-limit windows (spec 04, AC22, R29) ----------
+
+
+def add_counter(conn: psycopg.Connection, window: datetime) -> None:
+    conn.execute(
+        "INSERT INTO rate_counters (scope, key, window_start, count)"
+        " VALUES ('chat_ip_day', %s, %s, 1)",
+        (f"ip-{window.isoformat()}", window),
+    )
+
+
+def counter_windows(conn: psycopg.Connection) -> set[datetime]:
+    return {row[0] for row in conn.execute("SELECT window_start FROM rate_counters")}
+
+
+@pytest.fixture
+def counters(owner_conn: psycopg.Connection) -> Iterator[psycopg.Connection]:
+    reset_rate_counters(owner_conn)
+    yield owner_conn
+    reset_rate_counters(owner_conn)
+
+
+# AC22
+@pytest.mark.integration
+async def test_one_run_prunes_windows_older_than_two_days(
+    app_engine: AsyncEngine, counters: psycopg.Connection
+) -> None:
+    now = datetime(2026, 12, 22, 10, tzinfo=UTC)
+    today = datetime(2026, 12, 22, tzinfo=UTC)
+    yesterday = today - timedelta(days=1)
+    old = today - timedelta(days=3)
+    for window in (today, yesterday, old):
+        add_counter(counters, window)
+
+    await run_cleanup(app_engine, now)
+
+    assert counter_windows(counters) == {today, yesterday}
+
+
+# R29 (a failing purge doesn't stop the prune)
+@pytest.mark.integration
+async def test_a_failing_purge_does_not_stop_the_prune(
+    app_engine: AsyncEngine,
+    counters: psycopg.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    now = datetime(2026, 12, 22, 10, tzinfo=UTC)
+    add_counter(counters, now - timedelta(days=3))
+
+    async def fail(_engine: object, _now: datetime) -> int:
+        raise RuntimeError("forced purge failure")
+
+    monkeypatch.setattr(cleanup, "purge_expired_demo_users", fail)
+
+    await run_cleanup(app_engine, now)
+
+    assert counter_windows(counters) == set()
+    assert "forced purge failure" in caplog.text
+
+
+# R29 (a failing prune doesn't stop the purge)
+@pytest.mark.integration
+async def test_a_failing_prune_does_not_stop_the_purge(
+    app_engine: AsyncEngine,
+    seed_database: SeedDatabase,
+    owner_conn: psycopg.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    await seed_database()
+    now = datetime.now(UTC)
+    expired = await add_demo_customer(
+        app_engine, VELOURA, now=now, expires_at=now - timedelta(seconds=1)
+    )
+
+    async def fail(_session: object, *, before: datetime) -> int:
+        raise RuntimeError("forced prune failure")
+
+    monkeypatch.setattr(cleanup, "prune", fail)
+
+    await run_cleanup(app_engine, now)
+
+    assert expired not in all_rows(owner_conn)
+    assert "forced prune failure" in caplog.text

@@ -122,3 +122,92 @@ def test_markdown_table_puts_n_next_to_every_number() -> None:
 
 def test_result_filename_is_date_and_short_sha() -> None:
     assert result_filename("2026-12-21", "0123456789abcdef") == "2026-12-21-0123456.json"
+
+
+# ---------- The LLM suite's refusals and chain (spec 04, R17; Q2 decided) ----------
+
+QWEN, GPT_OSS_20B, GEMINI = "qwen/qwen3.8-27b", "openai/gpt-oss-20b", "gemini-3.5-flash-lite"
+
+
+def keyed_settings() -> Any:
+    from pydantic import SecretStr
+
+    from support.settings import make_settings
+
+    return make_settings(
+        groq_api_key=SecretStr("test-groq"), google_api_key=SecretStr("test-google")
+    )
+
+
+@pytest.mark.parametrize("model", ["no-such-model", "openai/gpt-oss-120b"])
+def test_llm_suite_refuses_an_unknown_model_or_the_primary(
+    model: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("CI", raising=False)
+
+    assert run.main(["--suite", "llm", "--model", model]) == 2
+    assert "--model" in capsys.readouterr().err
+
+
+def test_llm_suite_default_chain_is_qwen_then_gpt_oss_20b_without_gemini() -> None:
+    from eval.llm_suite import select_slots
+    from supportops.llm.factory import build_answer_models
+
+    slots = select_slots(build_answer_models(keyed_settings()), keyed_settings(), None)
+
+    assert [pool.model for pool, _ in slots] == [QWEN, GPT_OSS_20B]
+
+
+def test_llm_suite_can_start_at_gpt_oss_20b() -> None:
+    from eval.llm_suite import select_slots
+    from supportops.llm.factory import build_answer_models
+
+    slots = select_slots(build_answer_models(keyed_settings()), keyed_settings(), GPT_OSS_20B)
+
+    assert [pool.model for pool, _ in slots] == [GPT_OSS_20B]
+
+
+def test_llm_suite_gemini_runs_alone() -> None:
+    from eval.llm_suite import select_slots
+    from supportops.llm.factory import build_answer_models
+
+    slots = select_slots(build_answer_models(keyed_settings()), keyed_settings(), GEMINI)
+
+    assert [pool.model for pool, _ in slots] == [GEMINI]
+
+
+def test_llm_suite_refuses_without_indexed_veloura_chunks(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    from eval import llm_suite
+
+    async def no_chunks(engine: object) -> int:
+        return 0
+
+    built: list[object] = []
+
+    class FakeEngine:
+        async def dispose(self) -> None:
+            return None
+
+    def fake_engine(url: str) -> FakeEngine:
+        built.append(url)
+        return FakeEngine()
+
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.setenv("GROQ_API_KEY", "test-groq")
+    monkeypatch.setenv("APP_DATABASE_URL", "postgresql+psycopg://u:p@localhost:5432/never")
+    monkeypatch.setattr(llm_suite, "count_indexed_chunks", no_chunks)
+    monkeypatch.setattr(llm_suite, "build_engine", fake_engine)
+
+    assert run.main(["--suite", "llm", "--output-dir", str(tmp_path)]) == 2
+    err = capsys.readouterr().err
+    assert "run the seeder" in err and "supportops.jobs --drain" in err
+    assert len(built) == 1
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_llm_results_never_overwrite_the_deterministic_file() -> None:
+    assert result_filename("2026-12-21", "0123456789abcdef", suite="llm") == (
+        "2026-12-21-0123456-llm.json"
+    )

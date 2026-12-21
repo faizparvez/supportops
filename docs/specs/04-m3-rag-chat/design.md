@@ -429,6 +429,7 @@ def build_chat_services(settings, models: ModelCache) -> ChatServices
 @dataclass(frozen=True)
 class TurnRequest:
     conversation: OwnedConversation; principal: Principal; content: str; started: float   # perf_counter at request
+    tenant_name: str; tenant_settings: Mapping[str, Any]   # added in build (T34): from the route's tenant read
 @dataclass
 class TurnResult:
     abstained: bool; reason: AbstainReason | None; message_id: UUID | None; llm_call_id: UUID | None

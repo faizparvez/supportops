@@ -55,9 +55,13 @@ def git_sha() -> str:
     return done.stdout.strip()
 
 
-def result_filename(date: str, sha: str) -> str:
-    """<YYYY-MM-DD>-<short sha>.json: sorts by date, and names the commit."""
-    return f"{date}-{sha[:7]}.json"
+def result_filename(date: str, sha: str, *, suite: str = "deterministic") -> str:
+    """<YYYY-MM-DD>-<short sha>.json: sorts by date, and names the commit.
+
+    Other suites add their name, so a local LLM run never overwrites the committed baseline.
+    """
+    suffix = "" if suite == "deterministic" else f"-{suite}"
+    return f"{date}-{sha[:7]}{suffix}.json"
 
 
 def to_json(result: EvalResult, *, date: str, sha: str) -> dict[str, Any]:
@@ -79,7 +83,7 @@ def write_result(result: EvalResult, output_dir: Path) -> Path:
     """Write the JSON file and return its path."""
     date, sha = datetime.now(UTC).date().isoformat(), git_sha()
     output_dir.mkdir(parents=True, exist_ok=True)
-    path = output_dir / result_filename(date, sha)
+    path = output_dir / result_filename(date, sha, suite=result.suite)
     data = to_json(result, date=date, sha=sha)
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     return path

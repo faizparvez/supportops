@@ -44,7 +44,13 @@ async def _deterministic(args: argparse.Namespace) -> EvalResult:
 
 
 async def _llm(args: argparse.Namespace) -> EvalResult:
-    raise Refused("--suite llm is not available yet (spec 04, T35)")
+    settings = Settings()
+    # Imported here: it loads the chat stack (LangChain and the provider packages).
+    from eval.llm_suite import allowed_models, run_llm
+
+    if args.model is not None and args.model not in allowed_models(settings):
+        raise Refused(f"--model must be one of: {', '.join(allowed_models(settings))}")
+    return await run_llm(settings, ids=args.ids, model=args.model)
 
 
 SUITES: dict[str, Suite] = {"deterministic": _deterministic, "llm": _llm}
