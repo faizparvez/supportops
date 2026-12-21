@@ -1,19 +1,36 @@
 """Two tenants with deliberately matching data, inserted with plain SQL as the owner role.
 
-Both tenants share an email address, an IP hash and order numbers. A query that forgets its
-tenant filter therefore finds the other tenant's row too, instead of passing by luck.
+Both tenants share an email address, an IP hash, order numbers, and a document title and
+SHA-256. A query that forgets its tenant filter therefore finds the other tenant's row too,
+instead of passing by luck.
+
+`insert_two_tenants` adds only rows no worker can claim. `add_job_bait` adds a queued job and an
+expired lease per tenant: only isolation tests use it, because a worker's drain would take them.
 """
 
-from dataclasses import dataclass, field
+import hashlib
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import psycopg
 from psycopg import sql
 
-TENANT_TABLES = ("users", "orders", "order_items")
+TENANT_TABLES = ("users", "orders", "order_items", "documents", "chunks", "jobs")
+# TRUNCATE ignores RLS and must name every table that references tenants.
+ALL_TABLES = "tenants, users, orders, order_items, documents, chunks, jobs"
 SHARED_EMAIL = "sam@customer.example"
 SHARED_IP_HASH = "f" * 64
+SHARED_TITLE = "Returns and refunds"
+SHARED_CONTENT = b"# Returns and refunds\n\nRefunds are issued within 30 days of delivery.\n"
+SHARED_SHA256 = hashlib.sha256(SHARED_CONTENT).hexdigest()
+CHUNK_TEXT = "Refunds are issued within 30 days of delivery."
+FIXTURE_MODEL = "test/fake-384"
+# Only tenant B's bait has a chunk from this model, so a check for "another model in this tenant"
+# that forgets its tenant filter finds it.
+BAIT_OTHER_MODEL = "test/other-384"
+# A fixed unit vector in pgvector's text form: [1,0,0,...] with 384 entries.
+FIXTURE_VECTOR = "[" + ",".join(["1"] + ["0"] * 383) + "]"
 
 
 @dataclass(frozen=True)
@@ -35,13 +52,32 @@ class SeededUser:
 
 
 @dataclass(frozen=True)
+class SeededDocument:
+    """One document with its chunks (if indexed) and its job."""
+
+    id: UUID
+    job_id: UUID
+    chunk_ids: tuple[UUID, ...] = ()
+
+
+@dataclass(frozen=True)
+class JobBait:
+    """Rows a worker could claim: one queued job, one processing job whose lease has expired."""
+
+    queued: SeededDocument
+    expired: SeededDocument
+
+
+@dataclass(frozen=True)
 class SeededTenant:
-    """One tenant: two kinds of customer, regular and expired demo."""
+    """One tenant: two kinds of customer, regular and expired demo, and an indexed document."""
 
     id: UUID
     slug: str
     customers: tuple[SeededUser, ...]
     expired_demo: SeededUser
+    indexed_document: SeededDocument
+    bait: JobBait | None = None
 
     @property
     def users(self) -> tuple[SeededUser, ...]:
@@ -50,10 +86,16 @@ class SeededTenant:
     def ids(self, table: str) -> set[UUID]:
         """Every ID this tenant has in one RLS table."""
         orders = [order for user in self.users for order in user.orders]
+        documents = [self.indexed_document]
+        if self.bait is not None:
+            documents += [self.bait.queued, self.bait.expired]
         return {
             "users": {user.id for user in self.users},
             "orders": {order.id for order in orders},
             "order_items": {order.item_id for order in orders},
+            "documents": {document.id for document in documents},
+            "chunks": {chunk for document in documents for chunk in document.chunk_ids},
+            "jobs": {document.job_id for document in documents},
         }[table]
 
 
@@ -84,15 +126,65 @@ def set_tenant(conn: psycopg.Connection, tenant_id: UUID | str) -> None:
 
 
 def insert_two_tenants(conn: psycopg.Connection) -> TwoTenants:
-    """Empty the four tables, then insert both tenants in one transaction."""
+    """Empty every table, then insert both tenants in one transaction."""
     now = datetime.now(UTC)
     # Pipeline mode sends the ~40 inserts without waiting for each reply: seconds faster on Neon.
     with conn.pipeline(), conn.transaction():
         # TRUNCATE ignores RLS, so it also clears rows left by an interrupted run.
-        conn.execute("TRUNCATE tenants, users, orders, order_items")
+        conn.execute(f"TRUNCATE {ALL_TABLES}")
         a = _insert_tenant(conn, "tenant-a", (SHARED_EMAIL, "a2@customer.example"), now, 10)
         b = _insert_tenant(conn, "tenant-b", (SHARED_EMAIL,), now, 11)
     return TwoTenants(a=a, b=b, now=now)
+
+
+def add_job_bait(conn: psycopg.Connection, world: TwoTenants) -> TwoTenants:
+    """Give each tenant a claimable queued job and an expired lease (same title and hash).
+
+    A claim or lease-expiry query that forgets its tenant filter would then return tenant B's
+    job. Worker tests must not use this: their drain would claim the bait.
+    """
+    with conn.pipeline(), conn.transaction():
+        a = replace(world.a, bait=_insert_bait(conn, world.a.id, world.now, other_model=False))
+        b = replace(world.b, bait=_insert_bait(conn, world.b.id, world.now, other_model=True))
+    return replace(world, a=a, b=b)
+
+
+def _insert_bait(
+    conn: psycopg.Connection, tenant_id: UUID, now: datetime, *, other_model: bool
+) -> JobBait:
+    set_tenant(conn, tenant_id)
+    queued = SeededDocument(id=uuid4(), job_id=uuid4())
+    insert_document(conn, document_id=queued.id, tenant_id=tenant_id, status="queued")
+    insert_job(
+        conn,
+        job_id=queued.job_id,
+        tenant_id=tenant_id,
+        document_id=queued.id,
+        status="queued",
+        run_after=now - timedelta(minutes=1),
+    )
+    chunk_ids = (uuid4(),) if other_model else ()
+    expired = SeededDocument(id=uuid4(), job_id=uuid4(), chunk_ids=chunk_ids)
+    insert_document(conn, document_id=expired.id, tenant_id=tenant_id, status="processing")
+    for chunk_id in chunk_ids:
+        insert_chunk(
+            conn,
+            chunk_id=chunk_id,
+            tenant_id=tenant_id,
+            document_id=expired.id,
+            model=BAIT_OTHER_MODEL,
+        )
+    insert_job(
+        conn,
+        job_id=expired.job_id,
+        tenant_id=tenant_id,
+        document_id=expired.id,
+        status="processing",
+        attempts=1,
+        locked_by="dead-worker",
+        lease_expires_at=now - timedelta(minutes=5),
+    )
+    return JobBait(queued=queued, expired=expired)
 
 
 def _insert_tenant(
@@ -114,7 +206,21 @@ def _insert_tenant(
     expired = _insert_user(
         conn, tenant_id, f"demo@{slug}.example", now, created_at, expired_demo=True
     )
-    return SeededTenant(id=tenant_id, slug=slug, customers=customers, expired_demo=expired)
+    document = SeededDocument(id=uuid4(), job_id=uuid4(), chunk_ids=(uuid4(),))
+    insert_document(
+        conn, document_id=document.id, tenant_id=tenant_id, status="indexed", content=None
+    )
+    insert_chunk(conn, chunk_id=document.chunk_ids[0], tenant_id=tenant_id, document_id=document.id)
+    insert_job(
+        conn, job_id=document.job_id, tenant_id=tenant_id, document_id=document.id, status="done"
+    )
+    return SeededTenant(
+        id=tenant_id,
+        slug=slug,
+        customers=customers,
+        expired_demo=expired,
+        indexed_document=document,
+    )
 
 
 def _insert_user(
@@ -184,6 +290,69 @@ def insert_item(
     )
 
 
+def insert_document(
+    conn: psycopg.Connection,
+    *,
+    document_id: UUID,
+    tenant_id: UUID,
+    status: str,
+    content: bytes | None = SHARED_CONTENT,
+) -> None:
+    """Insert one Markdown document with the shared title and hash; no uploader."""
+    conn.execute(
+        "INSERT INTO documents (id, tenant_id, title, filename, source_type, content,"
+        " content_sha256, size_bytes, status)"
+        " VALUES (%s, %s, %s, 'refunds.md', 'md', %s, %s, %s, %s)",
+        (
+            document_id,
+            tenant_id,
+            SHARED_TITLE,
+            content,
+            SHARED_SHA256,
+            len(SHARED_CONTENT),
+            status,
+        ),
+    )
+
+
+def insert_chunk(
+    conn: psycopg.Connection,
+    *,
+    chunk_id: UUID,
+    tenant_id: UUID,
+    document_id: UUID,
+    ordinal: int = 0,
+    model: str = FIXTURE_MODEL,
+) -> None:
+    """Insert one chunk containing "refunds"; separate IDs let a test mix tenants on purpose."""
+    conn.execute(
+        "INSERT INTO chunks (id, tenant_id, document_id, ordinal, text, embedding,"
+        " embedding_model, metadata) VALUES (%s, %s, %s, %s, %s, %s::vector, %s,"
+        ' \'{"headings": ["Returns and refunds"]}\')',
+        (chunk_id, tenant_id, document_id, ordinal, CHUNK_TEXT, FIXTURE_VECTOR, model),
+    )
+
+
+def insert_job(
+    conn: psycopg.Connection,
+    *,
+    job_id: UUID,
+    tenant_id: UUID,
+    document_id: UUID,
+    status: str,
+    attempts: int = 1,
+    run_after: datetime | None = None,
+    locked_by: str | None = None,
+    lease_expires_at: datetime | None = None,
+) -> None:
+    """Insert one ingestion job; the IDs are separate so a test can mix tenants on purpose."""
+    conn.execute(
+        "INSERT INTO jobs (id, tenant_id, document_id, status, attempts, run_after, locked_by,"
+        " lease_expires_at) VALUES (%s, %s, %s, %s, %s, coalesce(%s, now()), %s, %s)",
+        (job_id, tenant_id, document_id, status, attempts, run_after, locked_by, lease_expires_at),
+    )
+
+
 def snapshot(conn: psycopg.Connection, tenant_id: UUID) -> dict[UUID, str]:
     """Every RLS-table row of one tenant as {id: full row text}, to detect any change to it."""
     rows: dict[UUID, str] = {}
@@ -197,7 +366,7 @@ def snapshot(conn: psycopg.Connection, tenant_id: UUID) -> dict[UUID, str]:
 
 def empty_database(conn: psycopg.Connection) -> None:
     """Remove every row; TRUNCATE ignores RLS, so this needs no tenant."""
-    conn.execute("TRUNCATE tenants, users, orders, order_items")
+    conn.execute(f"TRUNCATE {ALL_TABLES}")
 
 
 def count_rows(conn: psycopg.Connection) -> dict[str, int]:

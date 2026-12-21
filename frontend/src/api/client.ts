@@ -45,11 +45,28 @@ export function apiGet<T>(path: string): Promise<T> {
   return request<T>(path)
 }
 
+/** A POST body: JSON, or a form with files. */
+export interface PostBody {
+  json?: unknown
+  form?: FormData
+}
+
 /**
  * POST with a CSRF token. The token is fetched each time, not cached, because it only works for
  * the session it was issued in, and that changes on login, logout and expiry.
+ *
+ * A FormData body gets no Content-Type from us: the browser must set it, because only the
+ * browser knows the multipart boundary it writes into the body.
  */
-export async function apiPost<T>(path: string): Promise<T> {
+export async function apiPost<T>(path: string, body?: PostBody): Promise<T> {
   const { csrf_token } = await apiGet<{ csrf_token: string }>('/auth/csrf')
-  return request<T>(path, { method: 'POST', headers: { 'X-CSRF-Token': csrf_token } })
+  const headers: Record<string, string> = { 'X-CSRF-Token': csrf_token }
+  let payload: BodyInit | undefined
+  if (body?.form) {
+    payload = body.form
+  } else if (body?.json !== undefined) {
+    headers['Content-Type'] = 'application/json'
+    payload = JSON.stringify(body.json)
+  }
+  return request<T>(path, { method: 'POST', headers, body: payload })
 }

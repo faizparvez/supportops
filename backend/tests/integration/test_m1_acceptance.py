@@ -254,6 +254,7 @@ async def test_seeded_admins_have_the_right_upload_rights(
         "tenant_name": "Veloura Outfitters",
         "is_demo": False,
         "expires_at": None,
+        "can_upload": True,
     }
     assert (allowed.status_code, allowed.json()) == (200, str(VELOURA.id))
     assert refused.status_code == 403, "the demo admin can't upload"

@@ -50,6 +50,8 @@ class UserInfo(BaseModel):
     tenant_name: str
     is_demo: bool
     expires_at: datetime | None
+    # Tells the SPA whether to show the upload form; the server guard stays the authority (R12).
+    can_upload: bool
 
     @classmethod
     def of(cls, tenant: Tenant, user: User) -> "UserInfo":
@@ -58,6 +60,7 @@ class UserInfo(BaseModel):
             tenant_name=tenant.name,
             is_demo=user.is_demo,
             expires_at=user.expires_at,
+            can_upload=user.can_upload,
         )
 
 

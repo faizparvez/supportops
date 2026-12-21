@@ -19,3 +19,8 @@ CREATE ROLE supportops_app LOGIN PASSWORD 'supportops_app'
 -- The database owner may create tables in schema public (PostgreSQL 15+).
 -- :"DBNAME" is psql's own variable for the connected database, quoted as an identifier.
 ALTER DATABASE :"DBNAME" OWNER TO supportops_owner;
+
+-- pgvector for the chunks table (spec 03, R1). Created here, as the superuser, because CI's
+-- owner role isn't one; migration 0003's own CREATE EXTENSION IF NOT EXISTS is then a no-op.
+-- On Neon the owner role can create it itself.
+CREATE EXTENSION IF NOT EXISTS vector;

@@ -1,5 +1,7 @@
 """Write the sample data. Safe to run again: it refreshes dates and adds no duplicates (R25)."""
 
+import hashlib
+from collections.abc import Sequence
 from datetime import datetime
 from uuid import UUID
 
@@ -9,19 +11,67 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from supportops.auth.passwords import hash_password
 from supportops.db.models import Order, OrderItem, Tenant, User
+from supportops.db.repositories.documents import create_document, get_document, requeue_document
+from supportops.db.repositories.jobs import enqueue_job, has_active_job
 from supportops.db.session import set_tenant, transaction
 from supportops.demo.constants import SEEDED_AT
 from supportops.seed.data import TENANTS, SampleOrder, SampleTenant
 
 CURRENCY = "USD"
+# The Settings default; the command passes JOB_MAX_ATTEMPTS.
+DEFAULT_JOB_MAX_ATTEMPTS = 3
 
 
-async def seed(engine: AsyncEngine, *, admin_password: str, now: datetime) -> None:
-    """Create or refresh every sample tenant, one transaction each. Needs the owner role."""
+async def seed(
+    engine: AsyncEngine,
+    *,
+    admin_password: str,
+    now: datetime,
+    job_max_attempts: int = DEFAULT_JOB_MAX_ATTEMPTS,
+    tenants: Sequence[SampleTenant] = TENANTS,
+) -> None:
+    """Create or refresh every sample tenant, one transaction each. Needs the owner role.
+
+    `tenants` exists for tests, which pass a copy with one document changed.
+    """
     password_hash = await hash_password(admin_password)
-    for tenant in TENANTS:
+    for tenant in tenants:
         async with transaction(engine) as session:
             await _seed_tenant(session, tenant, password_hash, now)
+            await _seed_documents(session, tenant, job_max_attempts)
+
+
+async def _seed_documents(session: AsyncSession, tenant: SampleTenant, max_attempts: int) -> None:
+    """Write each seed document like an upload; the worker indexes it, never the seeder (R33).
+
+    Rerunning queues only what needs work (R34): a new document, a changed one, or one that
+    failed. Indexed and unchanged, or already queued or processing: left alone.
+    """
+    for document in tenant.documents:
+        document_id = tenant.document_id(document)
+        content = tenant.document_bytes(document)
+        existing = await get_document(session, tenant.id, document_id)
+        if existing is None:
+            await create_document(
+                session,
+                tenant.id,
+                document_id=document_id,
+                title=document.title,
+                filename=document.filename,
+                source_type="md",
+                content=content,
+                uploaded_by=None,
+            )
+        else:
+            busy = await has_active_job(session, tenant.id, document_id)
+            up_to_date = (
+                existing.status == "indexed"
+                and existing.content_sha256 == hashlib.sha256(content).hexdigest()
+            )
+            if busy or up_to_date:
+                continue
+            await requeue_document(session, tenant.id, document_id, content=content)
+        await enqueue_job(session, tenant.id, document_id, max_attempts=max_attempts)
 
 
 async def _seed_tenant(

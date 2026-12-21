@@ -1,8 +1,8 @@
 """Every repository function, aimed at another tenant (AC7 with RLS, AC8 without it).
 
-Each probe calls one function with tenant B's customer IDs, or with a value both tenants share
-(email, IP hash), and returns the IDs it could reach. Changes to tenant B's rows are found by
-comparing a full snapshot from before and after.
+Each probe calls one function with tenant B's IDs, or with a value both tenants share (email,
+IP hash, document title and hash, a claimable job), and returns the IDs it could reach.
+Changes to tenant B's rows are found by comparing a full snapshot from before and after.
 
 To cover a new function, add a probe to PROBES. The coverage test fails until you do.
 """
@@ -17,11 +17,20 @@ from uuid import UUID
 
 import psycopg
 import pytest
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from support.leaks import LeakCounter
-from support.tenants import SHARED_EMAIL, SHARED_IP_HASH, TwoTenants, snapshot
+from support.tenants import (
+    FIXTURE_MODEL,
+    SHARED_CONTENT,
+    SHARED_EMAIL,
+    SHARED_IP_HASH,
+    SHARED_TITLE,
+    JobBait,
+    TwoTenants,
+    snapshot,
+)
 from supportops.db import repositories
 from supportops.db.repositories import tenants, users
 from supportops.db.session import tenant_session, transaction
@@ -34,9 +43,28 @@ Probe = Callable[[AsyncSession, TwoTenants, UUID], Awaitable[set[UUID]]]
 TENANT_LOOKUPS = {"tenants.get_tenant_by_slug", "tenants.get_tenant", "tenants.list_tenant_ids"}
 
 
+# Inserts aimed at tenant B are refused by the WITH CHECK policy: an error, not an empty result.
+INSERTS = {
+    "users.create_demo_customer",
+    "documents.create_document",
+    "jobs.enqueue_job",
+    "chunks.replace_chunks",
+}
+
+
+def repository(name: str) -> Any:
+    """Imported on use, so a problem in one module can't stop the other modules' probes."""
+    return importlib.import_module(f"supportops.db.repositories.{name}")
+
+
 def orders_module() -> Any:
-    """Imported on use, so a problem in it can't stop the `users` probes from running."""
-    return importlib.import_module("supportops.db.repositories.orders")
+    return repository("orders")
+
+
+def bait_of(world: TwoTenants) -> JobBait:
+    """Tenant B's claimable rows; every probe below runs on the bait fixture."""
+    assert world.b.bait is not None, "use the two_tenants_with_job_bait fixture"
+    return world.b.bait
 
 
 async def probe_get_user(session: AsyncSession, world: TwoTenants, tenant_id: UUID) -> set[UUID]:
@@ -102,6 +130,143 @@ async def probe_copy_orders(session: AsyncSession, world: TwoTenants, tenant_id:
     return {order.id for order in world.b1.orders} if copied else set()
 
 
+# ---------- Ingestion (spec 03, R43) ----------
+
+
+async def probe_create_document(
+    session: AsyncSession, world: TwoTenants, tenant_id: UUID
+) -> set[UUID]:
+    await repository("documents").create_document(
+        session,
+        tenant_id,
+        title=SHARED_TITLE,
+        filename="refunds.md",
+        source_type="md",
+        content=SHARED_CONTENT,
+        uploaded_by=None,
+    )
+    return set()  # a new row with a new ID; any change to tenant B shows up in the snapshot
+
+
+async def probe_get_document(
+    session: AsyncSession, world: TwoTenants, tenant_id: UUID
+) -> set[UUID]:
+    document = await repository("documents").get_document(
+        session, tenant_id, world.b.indexed_document.id
+    )
+    return {document.id} if document else set()
+
+
+async def probe_list_documents(
+    session: AsyncSession, world: TwoTenants, tenant_id: UUID
+) -> set[UUID]:
+    return {row.id for row in await repository("documents").list_documents(session, tenant_id)}
+
+
+async def probe_requeue_document(
+    session: AsyncSession, world: TwoTenants, tenant_id: UUID
+) -> set[UUID]:
+    await repository("documents").requeue_document(
+        session, tenant_id, world.b.indexed_document.id, content=b"# changed\n"
+    )
+    return set()  # changes show up in the snapshot
+
+
+async def probe_set_document_status(
+    session: AsyncSession, world: TwoTenants, tenant_id: UUID
+) -> set[UUID]:
+    await repository("documents").set_document_status(
+        session,
+        tenant_id,
+        bait_of(world).queued.id,
+        "failed",
+        error="Document too large",
+        clear_content=True,
+    )
+    return set()
+
+
+async def probe_enqueue_job(session: AsyncSession, world: TwoTenants, tenant_id: UUID) -> set[UUID]:
+    # Aimed at tenant B's document. With tenant A's ID the composite foreign key refuses it
+    # (a savepoint keeps the transaction usable); with tenant B's ID, RLS refuses the insert.
+    try:
+        async with session.begin_nested():
+            job = await repository("jobs").enqueue_job(
+                session, tenant_id, world.b.indexed_document.id, max_attempts=3
+            )
+    except IntegrityError:
+        return set()
+    return {job.document_id}
+
+
+async def probe_has_active_job(
+    session: AsyncSession, world: TwoTenants, tenant_id: UUID
+) -> set[UUID]:
+    document_id = bait_of(world).queued.id
+    active = await repository("jobs").has_active_job(session, tenant_id, document_id)
+    return {document_id} if active else set()
+
+
+async def probe_claim_next_job(
+    session: AsyncSession, world: TwoTenants, tenant_id: UUID
+) -> set[UUID]:
+    job = await repository("jobs").claim_next_job(
+        session, tenant_id, worker_id="probe-worker", lease_seconds=300
+    )
+    return {job.id} if job else set()
+
+
+async def probe_find_expired_job(
+    session: AsyncSession, world: TwoTenants, tenant_id: UUID
+) -> set[UUID]:
+    job = await repository("jobs").find_expired_job(session, tenant_id)
+    return {job.id} if job else set()
+
+
+async def probe_expire_job(session: AsyncSession, world: TwoTenants, tenant_id: UUID) -> set[UUID]:
+    job_id = bait_of(world).expired.job_id
+    expired = await repository("jobs").expire_job(
+        session, tenant_id, job_id, requeue_after_seconds=0, last_error="probe"
+    )
+    return {job_id} if expired else set()
+
+
+async def probe_fence_job(session: AsyncSession, world: TwoTenants, tenant_id: UUID) -> set[UUID]:
+    # The bait's locked_by matches, so only the tenant filter can stop this update.
+    job_id = bait_of(world).expired.job_id
+    fenced = await repository("jobs").fence_job(
+        session, tenant_id, job_id, worker_id="dead-worker", status="done"
+    )
+    return {job_id} if fenced else set()
+
+
+async def probe_replace_chunks(
+    session: AsyncSession, world: TwoTenants, tenant_id: UUID
+) -> set[UUID]:
+    chunks = repository("chunks")
+    new = chunks.NewChunk(
+        ordinal=0,
+        text="probe",
+        embedding=[1.0] + [0.0] * 383,
+        embedding_model=FIXTURE_MODEL,
+        metadata={},
+    )
+    try:
+        async with session.begin_nested():
+            await chunks.replace_chunks(session, tenant_id, world.b.indexed_document.id, [new])
+    except IntegrityError:
+        return set()  # the foreign key refused a tenant A chunk on tenant B's document
+    return set()  # B's deleted or added chunks show up in the snapshot
+
+
+async def probe_other_model_exists(
+    session: AsyncSession, world: TwoTenants, tenant_id: UUID
+) -> set[UUID]:
+    # Only tenant B has a chunk from another model (the bait), so True means B was reached.
+    found = await repository("chunks").other_model_exists(session, tenant_id, FIXTURE_MODEL)
+    return set(bait_of(world).expired.chunk_ids) if found else set()
+
+
 PROBES: dict[str, Probe] = {
     "users.get_user": probe_get_user,
     "users.get_user_by_email": probe_get_user_by_email,
@@ -110,6 +275,19 @@ PROBES: dict[str, Probe] = {
     "users.delete_expired_demo_users": probe_delete_expired_demo_users,
     "orders.list_orders": probe_list_orders,
     "orders.copy_orders": probe_copy_orders,
+    "documents.create_document": probe_create_document,
+    "documents.get_document": probe_get_document,
+    "documents.list_documents": probe_list_documents,
+    "documents.requeue_document": probe_requeue_document,
+    "documents.set_document_status": probe_set_document_status,
+    "jobs.enqueue_job": probe_enqueue_job,
+    "jobs.has_active_job": probe_has_active_job,
+    "jobs.claim_next_job": probe_claim_next_job,
+    "jobs.find_expired_job": probe_find_expired_job,
+    "jobs.expire_job": probe_expire_job,
+    "jobs.fence_job": probe_fence_job,
+    "chunks.replace_chunks": probe_replace_chunks,
+    "chunks.other_model_exists": probe_other_model_exists,
 }
 each_probe = pytest.mark.parametrize("name", sorted(PROBES))
 
@@ -133,7 +311,8 @@ def test_every_repository_function_has_a_probe() -> None:
 # R13
 def test_signatures_take_the_tenant_and_order_functions_the_customer() -> None:
     functions = {k: f for k, f in repository_functions().items() if k not in TENANT_LOOKUPS}
-    assert any(name.startswith("orders.") for name in functions)
+    for module in ("users", "orders", "documents", "jobs", "chunks"):
+        assert any(name.startswith(f"{module}.") for name in functions), module
 
     for name, function in functions.items():
         parameters = inspect.signature(function).parameters
@@ -180,11 +359,17 @@ async def test_tenant_b_is_unreachable_with_tenant_a_argument(
     name: str,
     app_engine: AsyncEngine,
     owner_conn: psycopg.Connection,
-    two_tenants: TwoTenants,
+    two_tenants_with_job_bait: TwoTenants,
     leak_counter: LeakCounter,
 ) -> None:
     await run_probe(
-        name, "app role", app_engine, owner_conn, two_tenants, two_tenants.a.id, leak_counter
+        name,
+        "app role",
+        app_engine,
+        owner_conn,
+        two_tenants_with_job_bait,
+        two_tenants_with_job_bait.a.id,
+        leak_counter,
     )
 
 
@@ -194,7 +379,7 @@ async def test_tenant_b_is_unreachable_with_tenant_b_argument(
     name: str,
     app_engine: AsyncEngine,
     owner_conn: psycopg.Connection,
-    two_tenants: TwoTenants,
+    two_tenants_with_job_bait: TwoTenants,
     leak_counter: LeakCounter,
 ) -> None:
     reached, refused = await run_probe(
@@ -202,13 +387,13 @@ async def test_tenant_b_is_unreachable_with_tenant_b_argument(
         "app role, wrong tenant argument",
         app_engine,
         owner_conn,
-        two_tenants,
-        two_tenants.b.id,
+        two_tenants_with_job_bait,
+        two_tenants_with_job_bait.b.id,
         leak_counter,
     )
 
     assert reached == set()
-    assert refused is (name == "users.create_demo_customer"), "only the insert is an error"
+    assert refused is (name in INSERTS), "only inserts are an error"
 
 
 # AC8, CI only (no RLS here, so this proves the explicit filters work on their own)
@@ -217,7 +402,7 @@ async def test_filters_alone_protect_tenant_b(
     name: str,
     superuser_engine: AsyncEngine,
     owner_conn: psycopg.Connection,
-    two_tenants: TwoTenants,
+    two_tenants_with_job_bait: TwoTenants,
     leak_counter: LeakCounter,
 ) -> None:
     await run_probe(
@@ -225,8 +410,8 @@ async def test_filters_alone_protect_tenant_b(
         "superuser, filters only",
         superuser_engine,
         owner_conn,
-        two_tenants,
-        two_tenants.a.id,
+        two_tenants_with_job_bait,
+        two_tenants_with_job_bait.a.id,
         leak_counter,
     )
 

@@ -7,7 +7,7 @@ A multi-tenant AI customer-support platform (portfolio demo). Businesses upload 
 - Roadmap: [`docs/02-roadmap.md`](docs/02-roadmap.md)
 - Decisions (ADRs): [`docs/adr/`](docs/adr/README.md)
 
-**Status:** M1 (auth, tenants and tenant isolation). Enter the Veloura Outfitters demo with one click, as a customer with a private copy of the sample orders or as an admin.
+**Status:** M2 (document ingestion). Enter the Veloura Outfitters demo with one click, as a customer with a private copy of the sample orders or as an admin who sees the store's indexed policy documents. The upload admin can sign in with a password and upload Markdown or PDF files. Nothing is hosted yet: the app runs locally and in CI until the Oracle deploy, which follows M2.
 
 ## Repository layout
 
@@ -73,10 +73,12 @@ Then set `JWT_SECRET`, `IP_HASH_SECRET` and `SEED_ADMIN_PASSWORD` in `.env` (`.e
 
 ```bash
 venv/Scripts/python -m alembic -c backend/alembic.ini upgrade head   # tables, policies, grants
-venv/Scripts/python -m supportops.seed                               # sample tenants, users, orders
+venv/Scripts/python -m supportops.seed                               # sample tenants, users, orders, documents
+bash scripts/download_models.sh                                      # bge-small into .models/ (once)
+venv/Scripts/python -m supportops.jobs --drain                       # index the queued documents, then exit
 ```
 
-You can run the seeder again at any time. It moves the sample dates to today and leaves demo customers alone.
+You can run the seeder again at any time. It moves the sample dates to today and leaves demo customers alone. It queues only seed documents that are new, changed or failed; `--drain` indexes them.
 
 No need to activate the venv. Call its interpreter directly: `venv/Scripts/python` on Windows, `venv/bin/python` on Linux/macOS.
 
@@ -93,6 +95,8 @@ venv/Scripts/python -m uvicorn supportops.main:app --reload --reload-dir backend
 # SPA on http://localhost:5173
 cd frontend && npm run dev
 ```
+
+In development the API doesn't run the ingestion worker (`WORKER_IN_PROCESS` is false), so an upload stays `queued` until you index it: run `venv/Scripts/python -m supportops.jobs --drain` (process what is queued, then exit), or `venv/Scripts/python -m supportops.jobs` to keep polling until Ctrl+C. Outside development the worker runs inside the API and an upload wakes it.
 
 Open <http://localhost:5173>. The Vite dev server forwards API paths to port 8000, so the browser sees a single origin, as it will in production (ADR-0024).
 
@@ -149,11 +153,11 @@ The URL comes from `DATABASE_URL`, never from `alembic.ini`.
 
 ## Deploy
 
-The API runs on Render's free plan as a Docker image (ADR-0023). Render never builds: it runs the exact image CI tested.
+**Nothing is hosted yet.** No Render service was ever created (the deploy hook secret was never set), and the Oracle deploy follows M2 (ADR-0023, revised 2026-12-21). The steps below describe the Render pipeline as built; the CI `deploy` job skips the Render hook with a warning. The plan was for the API to run on Render's free plan as a Docker image, never built by Render: it runs the exact image CI tested.
 
 1. **Every PR and push:** the `image` job in `ci.yml` builds the `linux/amd64` image (deps from `uv.lock`, models baked in, non-root user) and runs `scripts/smoke_container.sh` three times:
    - **Gate:** under `--memory 2g` with the reranker on. It must pass with no OOM kill, or the job fails. 2g is a stand-in until the Oracle feature sets the VM's real limit.
-   - **Report-only:** twice under `--memory 512m` (Render's free plan), first with the reranker on, then off. These runs never fail the job. They record their memory numbers, or `OOM-killed`, in the job summary. ADR-0023's trigger fired here: the full stack does not fit 512 MiB, so an Oracle Always Free deploy is planned before M2.
+   - **Report-only:** twice under `--memory 512m` (Render's free plan), first with the reranker on, then off. These runs never fail the job. They record their memory numbers, or `OOM-killed`, in the job summary. ADR-0023's trigger fired here: the full stack does not fit 512 MiB, so an Oracle Always Free deploy is planned, now after M2.
 
    The memory rows and image size appear in the job summary.
 2. **Push to `main`:** the image is pushed to GHCR as `ghcr.io/<owner>/supportops:<sha>`. When every job is green, the `deploy` job retags it as `:latest` and calls the Render deploy hook (secret `RENDER_DEPLOY_HOOK_URL`) with that SHA tag.
@@ -190,6 +194,7 @@ Done once, as part of the Oracle deploy. Until then the `prod` branch stays empt
    venv/Scripts/python -m alembic -c backend/alembic.ini upgrade head
    venv/Scripts/python -m supportops.seed
    ```
+   The seed documents are only queued here: the worker inside the API indexes them once it starts.
    Both commands load the same settings as the API. With `APP_ENV=production` they therefore also need `JWT_SECRET` and `IP_HASH_SECRET` (at least 32 bytes each), from `.env` or the environment, although they don't use them.
 3. **Configure the host:** `APP_ENV=production` (already the image's default), `APP_DATABASE_URL` (the `supportops_app` URL), and new values for `JWT_SECRET` and `IP_HASH_SECRET`. Never give the host `DATABASE_URL`. Set `TRUSTED_PROXY_COUNT` to the number of proxies in front of the API, or every visitor shares one demo limit.
 4. **Check:** `/health` says `"db":"ok"`, and "Try as customer" shows the sample orders. Close the shell from step 2.

@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from support.leaks import LeakCounter
 from support.settings import TEST_IP_HASH_SECRET, TEST_JWT_SECRET, make_settings
-from support.tenants import TwoTenants, empty_database, insert_two_tenants
+from support.tenants import TwoTenants, add_job_bait, empty_database, insert_two_tenants
 from supportops.config import Settings, get_settings
 from supportops.db.engine import build_engine, to_libpq_url
 from supportops.eventloop import selector_loop
@@ -116,6 +116,18 @@ def owner_conn(database_url: SecretStr, migrated: None) -> Iterator[psycopg.Conn
 def two_tenants(owner_conn: psycopg.Connection) -> TwoTenants:
     """Freshly inserted tenants A and B; every test starts from the same rows."""
     return insert_two_tenants(owner_conn)
+
+
+@pytest.fixture
+def two_tenants_with_job_bait(
+    owner_conn: psycopg.Connection, two_tenants: TwoTenants
+) -> TwoTenants:
+    """Tenants A and B plus a claimable queued job and an expired lease in each.
+
+    Isolation tests only: a worker's drain claims jobs in every tenant, so worker tests use
+    `two_tenants`, which has nothing to claim.
+    """
+    return add_job_bait(owner_conn, two_tenants)
 
 
 @pytest.fixture

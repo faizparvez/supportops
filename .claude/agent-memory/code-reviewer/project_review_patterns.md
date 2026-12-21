@@ -16,7 +16,15 @@ Confirmed conventions (feature 02, M1, reviewed 2026-12-21):
 - CSRF is an app-wide FastAPI dependency; `set_config` allowed only in `db/session.py` (source test).
 - Code quality was high (no critical/high in M1); findings were edge/error paths.
 
+Confirmed conventions (feature 03, M2 ingestion, reviewed 2026-12-21):
+- Worker = `jobs/worker.py` (claim/prepare/complete/record_failure public for lease tests); fence_job first in every finishing tx. Fake embedder `test/fake-384` with salt.
+- Upload cap = router `max_body_size` (cap + 64 KiB) plus route `read(cap+1)`; tests use SMALL_CAP=100 so only the route check is exercised.
+- No critical/high again; findings were empty-input edge (whitespace md -> indexed, 0 chunks) and untested limits.
+- Recheck 2026-12-21: CR1/CR2/QR2 all fixed with regression tests (author mutation-checks router-limit tests). Fix summaries in review.md were accurate.
+
 Recurring issues to check first:
+- "Empty after processing" inputs: one source type guarded (PDF NO_TEXT), the other not.
+- Two-layer limits where tests only hit the inner layer (router limit untested).
 - Calls made outside the guarded wrapper that can crash startup despite a "never crash" requirement.
 - Bash scripts with `set -e` and a "report-only, always exit 0" mode: commands not routed through the `fail` helper break that contract.
 - ADR drift: header "Revised" lines, older sentences, design.md code blocks, AND unchanged code comments citing a superseded ADR (M1: main.py CORS comment still cites ADR-0012).

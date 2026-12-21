@@ -7,9 +7,9 @@ Each significant technical decision is recorded here using [`0000-template.md`](
 | [0001](0001-python-3.13-and-uv.md) | Python 3.13 managed with uv | Accepted |
 | [0002](0002-fastapi-backend.md) | FastAPI for the backend API | Accepted |
 | [0003](0003-frontend-vite-react-spa.md) | Vite + React + TypeScript SPA | Accepted |
-| [0004](0004-neon-postgres-pgvector.md) | Neon Postgres + pgvector as the single datastore | Accepted |
+| [0004](0004-neon-postgres-pgvector.md) | Neon Postgres + pgvector as the single datastore | Accepted (revised: upload bytes kept until a final state) |
 | [0005](0005-own-hybrid-retrieval-sql.md) | Own retrieval tables with hybrid SQL search (RRF) | Accepted |
-| [0006](0006-postgres-skip-locked-job-queue.md) | Postgres job table with a SKIP LOCKED worker | Accepted |
+| [0006](0006-postgres-skip-locked-job-queue.md) | Postgres job table with a SKIP LOCKED worker | Accepted (revised: heartbeat deferred) |
 | [0007](0007-llm-providers-groq-gemini.md) | Groq primary, Gemini Flash-Lite fallback | Accepted |
 | [0008](0008-llm-abstraction-langchain-interface.md) | LangChain chat-model interface as provider abstraction | Accepted |
 | [0009](0009-embeddings-fastembed-bge-small.md) | Local CPU embeddings: fastembed + bge-small-en-v1.5 | Accepted (English-only confirmed) |
@@ -26,7 +26,7 @@ Each significant technical decision is recorded here using [`0000-template.md`](
 | [0020](0020-evaluation-harness-ragas.md) | Own eval harness + Ragas | Accepted |
 | [0021](0021-testing-pytest-ruff-mypy.md) | pytest, ruff, mypy; Vitest | Accepted |
 | [0022](0022-ci-github-actions.md) | GitHub Actions CI with pgvector service container | Accepted (public repo confirmed) |
-| [0023](0023-deployment-render-oracle.md) | Render free primary, Oracle Always Free fallback | Accepted (revised: amd64 only, image built in CI) |
+| [0023](0023-deployment-render-oracle.md) | Render free primary, Oracle Always Free fallback | Accepted (revised: amd64 only, image built in CI; no Render service created, Oracle after M2) |
 | [0024](0024-same-origin-spa-lax-cookie.md) | Same-origin SPA, `SameSite=Lax` cookie, session-bound CSRF token | Accepted (supersedes 0012's cookie section) |
 
 "Default" means the ADR rests on an open question the author hasn't answered yet. It is revisited if the answer differs.
@@ -36,3 +36,5 @@ Each significant technical decision is recorded here using [`0000-template.md`](
 **Revision 2026-11-28 (plan 02, architecture and roadmap):** the author confirmed the four open defaults (0009 English-only, 0015 Groq-hosted Prompt Guard 2, 0019 Langfuse, 0022 public repo). 0012 now creates an ephemeral demo customer per one-click login, and the demo admin cannot upload. 0023 builds an `amd64`-only image in CI or on Render (no local Docker), with `arm64` added only if we move to Oracle, and the memory spike loads the real dependency set.
 
 **Revision 2026-12-20 (M1, auth and tenant isolation):** 0024 supersedes 0012's cookie section and changes the cross-origin and Cloudflare Pages lines in 0003 and 0023. 0013 now handles a missing or empty tenant setting, and 0018 counts the demo cap on `users`.
+
+**Revision 2026-12-21 (M2, document ingestion):** 0004 keeps upload bytes in Postgres only until a document is indexed or failed. 0006 defers the lease heartbeat. 0023 records that no Render service was ever created and that the Oracle migration now follows M2; its host decision is unchanged.

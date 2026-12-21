@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-11-28
 - **Revised:** 2026-11-28 (verification review: added lease + heartbeat requeue for stuck jobs, and throttled injection scanning during ingestion)
+- **Revised:** 2026-12-21 (M2, spec 03: the heartbeat is deferred. The lease is set once at claim (`JOB_LEASE_SECONDS`, default 300) and must outlast the largest allowed job, which the page and chunk caps bound. A worker that overruns it is harmless, because completion is fenced on `locked_by`. No injection scan and no 429 handling yet: no rate-limited API is called during ingestion until M6, which brings back the heartbeat if its scans need longer leases.)
 
 ## Context
 

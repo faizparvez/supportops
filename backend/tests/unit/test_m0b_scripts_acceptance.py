@@ -411,6 +411,13 @@ def test_ci_role_script_creates_two_unprivileged_roles() -> None:
             assert option in options.split(), f"{role} lacks {option}"
 
 
+# Spec 03, R1: CI's owner role isn't a superuser, so the superuser creates pgvector first.
+def test_ci_role_script_creates_the_vector_extension() -> None:
+    sql = (REPO_ROOT / "scripts" / "ci_create_roles.sql").read_text(encoding="utf-8")
+
+    assert "CREATE EXTENSION IF NOT EXISTS vector;" in sql
+
+
 # R42
 def test_ci_jobs_create_roles_and_use_the_right_one() -> None:
     workflow = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")

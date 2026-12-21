@@ -1,4 +1,7 @@
-"""RLS alone, with no application code: raw SQL as the app role (AC4, AC10, R6, R7)."""
+"""RLS alone, with no application code: raw SQL as the app role.
+
+M1: AC4, AC10, R6, R7. Spec 03 adds documents, chunks and jobs (AC2, AC3) through TENANT_TABLES.
+"""
 
 from uuid import uuid4
 
@@ -7,7 +10,16 @@ import pytest
 from psycopg import errors, sql
 
 from support.leaks import LeakCounter
-from support.tenants import TENANT_TABLES, TwoTenants, insert_item, insert_order, set_tenant
+from support.tenants import (
+    TENANT_TABLES,
+    TwoTenants,
+    insert_chunk,
+    insert_document,
+    insert_item,
+    insert_job,
+    insert_order,
+    set_tenant,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -34,8 +46,28 @@ def insert_for_b(conn: psycopg.Connection, world: TwoTenants, table: str) -> Non
             number="VO-99999",
             placed_at=world.now,
         )
-    else:
+    elif table == "order_items":
         insert_item(conn, item_id=uuid4(), tenant_id=world.b.id, order_id=world.b1.orders[0].id)
+    elif table == "documents":
+        insert_document(conn, document_id=uuid4(), tenant_id=world.b.id, status="queued")
+    elif table == "chunks":
+        insert_chunk(
+            conn,
+            chunk_id=uuid4(),
+            tenant_id=world.b.id,
+            document_id=world.b.indexed_document.id,
+            ordinal=1,
+        )
+    elif table == "jobs":
+        insert_job(
+            conn,
+            job_id=uuid4(),
+            tenant_id=world.b.id,
+            document_id=world.b.indexed_document.id,
+            status="done",
+        )
+    else:
+        raise AssertionError(f"no tenant B insert for {table}")
 
 
 # AC4
@@ -47,18 +79,20 @@ def insert_for_b(conn: psycopg.Connection, world: TwoTenants, table: str) -> Non
 )
 def test_statement_without_where_touches_only_the_set_tenant(
     app_conn: psycopg.Connection,
-    two_tenants: TwoTenants,
+    two_tenants_with_job_bait: TwoTenants,
     leak_counter: LeakCounter,
     table: str,
     statement: str,
 ) -> None:
     with app_conn.transaction(force_rollback=True):
-        set_tenant(app_conn, two_tenants.a.id)
+        set_tenant(app_conn, two_tenants_with_job_bait.a.id)
         touched = {row[0] for row in app_conn.execute(query(statement, table))}
 
     probe = f"raw SQL: {statement.split()[0]} {table}"
-    assert leak_counter.record(probe, touched, two_tenants.b.ids(table)) == 0
-    assert touched == two_tenants.a.ids(table), "tenant A must still reach all its own rows"
+    assert leak_counter.record(probe, touched, two_tenants_with_job_bait.b.ids(table)) == 0
+    assert touched == two_tenants_with_job_bait.a.ids(table), (
+        "tenant A must still reach all its own rows"
+    )
 
 
 # AC4
@@ -73,44 +107,44 @@ def test_statement_without_where_touches_only_the_set_tenant(
 )
 def test_writes_aimed_at_tenant_b_affect_no_rows(
     app_conn: psycopg.Connection,
-    two_tenants: TwoTenants,
+    two_tenants_with_job_bait: TwoTenants,
     leak_counter: LeakCounter,
     table: str,
     statement: str,
 ) -> None:
     with app_conn.transaction(force_rollback=True):
-        set_tenant(app_conn, two_tenants.a.id)
-        cursor = app_conn.execute(query(statement, table), (two_tenants.b.id,))
+        set_tenant(app_conn, two_tenants_with_job_bait.a.id)
+        cursor = app_conn.execute(query(statement, table), (two_tenants_with_job_bait.b.id,))
         touched = {row[0] for row in cursor}
 
     probe = f"raw SQL: {statement.split()[0]} {table} of tenant B"
-    assert leak_counter.record(probe, touched, two_tenants.b.ids(table)) == 0
+    assert leak_counter.record(probe, touched, two_tenants_with_job_bait.b.ids(table)) == 0
     assert cursor.rowcount == 0
 
 
 # AC4 (the message tells a policy refusal from a missing privilege, which has the same SQLSTATE)
 @each_table
 def test_insert_for_another_tenant_is_refused(
-    app_conn: psycopg.Connection, two_tenants: TwoTenants, table: str
+    app_conn: psycopg.Connection, two_tenants_with_job_bait: TwoTenants, table: str
 ) -> None:
     with (
         pytest.raises(errors.InsufficientPrivilege, match="row-level security"),
         app_conn.transaction(),
     ):
-        set_tenant(app_conn, two_tenants.a.id)
-        insert_for_b(app_conn, two_tenants, table)
+        set_tenant(app_conn, two_tenants_with_job_bait.a.id)
+        insert_for_b(app_conn, two_tenants_with_job_bait, table)
 
 
 # AC4 (R6: WITH CHECK also covers the new version of an updated row)
 def test_row_cannot_be_moved_to_another_tenant(
-    app_conn: psycopg.Connection, two_tenants: TwoTenants
+    app_conn: psycopg.Connection, two_tenants_with_job_bait: TwoTenants
 ) -> None:
     with (
         pytest.raises(errors.InsufficientPrivilege, match="row-level security"),
         app_conn.transaction(),
     ):
-        set_tenant(app_conn, two_tenants.a.id)
-        app_conn.execute("UPDATE order_items SET tenant_id = %s", (two_tenants.b.id,))
+        set_tenant(app_conn, two_tenants_with_job_bait.a.id)
+        app_conn.execute("UPDATE order_items SET tenant_id = %s", (two_tenants_with_job_bait.b.id,))
 
 
 # R6 (missing on a new connection; empty on a reused one, after a transaction-local setting ends)
@@ -118,12 +152,12 @@ def test_row_cannot_be_moved_to_another_tenant(
 @pytest.mark.parametrize("context", [None, ""], ids=["missing", "empty"])
 def test_without_a_tenant_there_are_no_rows_and_no_inserts(
     app_conn: psycopg.Connection,
-    two_tenants: TwoTenants,
+    two_tenants_with_job_bait: TwoTenants,
     leak_counter: LeakCounter,
     table: str,
     context: str | None,
 ) -> None:
-    everything = two_tenants.a.ids(table) | two_tenants.b.ids(table)
+    everything = two_tenants_with_job_bait.a.ids(table) | two_tenants_with_job_bait.b.ids(table)
     with app_conn.transaction():
         if context is not None:
             set_tenant(app_conn, context)
@@ -139,16 +173,16 @@ def test_without_a_tenant_there_are_no_rows_and_no_inserts(
     ):
         if context is not None:
             set_tenant(app_conn, context)
-        insert_for_b(app_conn, two_tenants, table)
+        insert_for_b(app_conn, two_tenants_with_job_bait, table)
 
 
 # AC10 (R7: login has to find a tenant by slug before any tenant is set)
 def test_app_role_can_read_tenants_without_context(
-    app_conn: psycopg.Connection, two_tenants: TwoTenants
+    app_conn: psycopg.Connection, two_tenants_with_job_bait: TwoTenants
 ) -> None:
     ids = {row[0] for row in app_conn.execute("SELECT id FROM tenants")}
 
-    assert ids == {two_tenants.a.id, two_tenants.b.id}
+    assert ids == {two_tenants_with_job_bait.a.id, two_tenants_with_job_bait.b.id}
 
 
 # AC10
@@ -162,7 +196,7 @@ def test_app_role_can_read_tenants_without_context(
     ids=["insert", "update", "delete"],
 )
 def test_app_role_cannot_write_tenants(
-    app_conn: psycopg.Connection, two_tenants: TwoTenants, statement: str
+    app_conn: psycopg.Connection, two_tenants_with_job_bait: TwoTenants, statement: str
 ) -> None:
     with pytest.raises(errors.InsufficientPrivilege, match="permission denied"):
         app_conn.execute(statement)  # type: ignore[call-overload]
@@ -171,7 +205,7 @@ def test_app_role_cannot_write_tenants(
 # Design "Grants": TRUNCATE ignores RLS, so the app role must not have it.
 @each_table
 def test_app_role_cannot_truncate(
-    app_conn: psycopg.Connection, two_tenants: TwoTenants, table: str
+    app_conn: psycopg.Connection, two_tenants_with_job_bait: TwoTenants, table: str
 ) -> None:
     with pytest.raises(errors.InsufficientPrivilege, match="permission denied"):
         app_conn.execute(query("TRUNCATE {} CASCADE", table))

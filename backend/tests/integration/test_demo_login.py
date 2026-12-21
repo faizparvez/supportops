@@ -141,6 +141,7 @@ async def test_demo_admin_signs_in_without_new_rows(
         "tenant_name": "Veloura Outfitters",
         "is_demo": True,
         "expires_at": None,
+        "can_upload": False,  # AC6: the demo admin may look but never upload
     }
     assert (response.status_code, response.json()) == (200, expected)
     assert me.json() == expected

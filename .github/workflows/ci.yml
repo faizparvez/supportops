@@ -27,6 +27,8 @@ jobs:
       TEST_APP_DATABASE_URL: postgresql+psycopg://supportops_app:supportops_app@localhost:5432/supportops_test
       TEST_SUPERUSER_DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/supportops_test
       LEAK_REPORT: leak-report.json
+      # test_real_model.py fails instead of skipping when the model is missing (spec 03, AC24).
+      REQUIRE_REAL_MODEL: "1"
     services:
       postgres:
         image: pgvector/pgvector:pg17
@@ -70,6 +72,16 @@ jobs:
           docker exec -i "${{ job.services.postgres.id }}"
           psql -v ON_ERROR_STOP=1 -U postgres -d supportops_test
           < scripts/ci_create_roles.sql
+
+      # bge-small for test_real_model.py. Keyed on the script, which pins the model ids.
+      - name: Cache models
+        uses: actions/cache@v4
+        with:
+          path: .models
+          key: models-${{ hashFiles('scripts/download_models.sh') }}
+
+      - name: Download models (skips any already cached)
+        run: bash scripts/download_models.sh
 
       - name: Tests (unit + integration)
         run: venv/bin/python -m pytest
