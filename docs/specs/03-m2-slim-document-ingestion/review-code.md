@@ -48,3 +48,18 @@ Reviewed the branch diff (`.claude/sdd/tmp/03-m2-slim-document-ingestion.diff`) 
 - `run_forever` clears the wake event before polling rather than after sleeping, so a wake during a job is not lost. `test_a_wake_during_a_job_is_not_lost` covers that subtle ordering.
 - Every refused upload is checked to write no rows (`count_rows` before and after), including the forged `tenant_id`/`uploaded_by` form fields. That makes the "tenant comes from the session only" rule testable rather than a comment.
 - Heavy dependencies stay lazy behind small seams (`Embedder` protocol, `embedder_factory`, `worker_factory`). This keeps `import supportops.main` light (AC22) and lets the whole worker run in milliseconds in tests.
+
+## Recheck 2026-12-21
+Verdict: APPROVED WITH SUGGESTIONS (no critical or high findings)
+
+Scope: CR1, CR2 (this report) and QR2 (`review-quality.md`), against the fixes listed in `review.md` (commit 9ac748a). I read the changed files directly and did not run the tests. The CR2 mutation check is the author's claim and was not repeated here.
+
+| ID | Status | Evidence |
+|---|---|---|
+| CR1 | Fixed | `ingestion/chunking.py:76-79`: once blank pieces are dropped, an empty `kept` raises `DocumentError(errors.NO_TEXT)` for both source types, before the chunk-cap check, so no embedding is spent. `unit/test_chunking.py:67-80` covers whitespace, a lone newline, and NUL plus spaces for `.md`, and asserts the exact message. The existing tests still hold: `:62` (a blank section beside a full one still gives chunks), `:91` (a PDF with blank pages) and `test_seed_data.py:176`. |
+| CR2 | Fixed | `test_documents_api.py:229-246` sends a file of `SMALL_CAP + MULTIPART_OVERHEAD_BYTES` bytes. With the multipart framing added, the body is larger than the router limit set in `main.py:93`. The test expects a 413 whose body does not contain the route's `"File too large"` (`api/documents.py:78`), and checks that no rows were written. It imports the constant, so it keeps working if the overhead changes. |
+| QR2 | Fixed | `jobs/worker.py:66`: `ClaimedJob.source_type` is now `SourceType \| None`. `:211` sets it to `None` when the document row is gone, so the invented `"md"` is gone. `:227-228` raises `CONTENT_MISSING` if either `content` or `source_type` is missing, and `:233` passes the narrowed type with no cast. The one remaining `cast` sits at the claim and is justified by the column's CHECK. Not raising inside `claim` is correct, because that would roll back the lease and the move to `processing`. |
+
+New findings: none critical or high.
+- (low, not blocking) `chunking.py:79` reuses R24's fixed `NO_TEXT` text, which mentions scanned PDFs, for Markdown too. `review.md` already records this. It is accurate enough, but an admin who uploads a blank `.md` will see a message about PDFs.
+- (low) CR1's test is a unit test of `split_document`. No pipeline test drives a blank `.md` to `failed` through the worker. The worker's handling of `DocumentError` is already covered by `test_bad_pdfs_fail_on_the_first_attempt`, so the gap is small.

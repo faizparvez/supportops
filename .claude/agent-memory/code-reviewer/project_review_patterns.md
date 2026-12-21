@@ -20,6 +20,7 @@ Confirmed conventions (feature 03, M2 ingestion, reviewed 2026-12-21):
 - Worker = `jobs/worker.py` (claim/prepare/complete/record_failure public for lease tests); fence_job first in every finishing tx. Fake embedder `test/fake-384` with salt.
 - Upload cap = router `max_body_size` (cap + 64 KiB) plus route `read(cap+1)`; tests use SMALL_CAP=100 so only the route check is exercised.
 - No critical/high again; findings were empty-input edge (whitespace md -> indexed, 0 chunks) and untested limits.
+- Recheck 2026-12-21: CR1/CR2/QR2 all fixed with regression tests (author mutation-checks router-limit tests). Fix summaries in review.md were accurate.
 
 Recurring issues to check first:
 - "Empty after processing" inputs: one source type guarded (PDF NO_TEXT), the other not.

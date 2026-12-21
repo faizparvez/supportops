@@ -1,8 +1,8 @@
 Verdict: APPROVED WITH SUGGESTIONS
-Reviewed-hash: fcc57c9a010baf77be3ca501ac5be0cd4f959cfe
+Reviewed-hash: a6fadf4ca7faf80f8640170921f627aa7e445a04
 Date: 2026-12-21
 
-The hash was updated after the fixes below. The first review was at `a486c7b`.
+The hash was updated after the fixes below and the code-reviewer recheck (2026-12-21: CR1, CR2, QR2 confirmed fixed, no new critical or high). The first review was at `a486c7b`.
 
 ## Must fix (critical and high)
 None. All three reviewers report 0 critical and 0 high findings.
@@ -22,6 +22,8 @@ None. All three reviewers report 0 critical and 0 high findings.
 - [ ] SR2: PDF parsing and embedding have no time or memory limit. They need a process-level limit, which fits the Oracle deploy.
 - [ ] SR3: the multipart body is parsed before auth and CSRF. The router byte cap (now tested, CR2) already limits the cost.
 - [ ] SR4: uploaded filenames keep control characters in `title` and `filename`.
+- [ ] CR5 (recheck): a blank `.md` gets R24's message, which mentions scanned PDFs.
+- [ ] CR6 (recheck): no worker-level test sends a blank `.md` through to `failed`.
 - [ ] QR5–QR9: duplicated `WorkerFactory`, a defensive `getattr`, `EMBEDDING_DIMENSION` and sha256 repeated, a copied `DEFAULT_JOB_MAX_ATTEMPTS`, and a two-line docstring summary.
 - [ ] Quality note: have `test_refused_uploads_write_nothing[missing-csrf]` also check the CSRF body, not just 403.
 
