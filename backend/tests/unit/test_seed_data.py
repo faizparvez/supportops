@@ -2,10 +2,21 @@
 
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from uuid import uuid5
 
 import pytest
 
-from supportops.seed.data import PLANLOOM, VELOURA, SampleOrder, SampleTenant
+from support.settings import make_settings
+from supportops.ingestion.chunking import SplitSettings, split_document
+from supportops.ingestion.filetypes import detect_source_type
+from supportops.seed.data import (
+    NAMESPACE,
+    PLANLOOM,
+    VELOURA,
+    SampleOrder,
+    SampleTenant,
+    SeedDocument,
+)
 
 NOW = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
 STATUSES = {"processing", "shipped", "delivered", "cancelled", "returned"}
@@ -112,3 +123,68 @@ def test_ids_are_fixed_and_unique() -> None:
     assert len(set(ids)) == len(ids)
     # Changing this would make the next seed run add a second Veloura instead of updating it.
     assert str(VELOURA.id) == "4b7b03ed-4314-5f95-b879-608128af0a90"
+
+
+# ---------- Seed documents (spec 03, R32; AC23) ----------
+
+SEED_DOCUMENTS = [(tenant, doc) for tenant in (VELOURA, PLANLOOM) for doc in tenant.documents]
+
+
+def test_veloura_has_five_documents_and_planloom_one() -> None:
+    assert {doc.key for doc in VELOURA.documents} == {
+        "returns-and-refunds",
+        "shipping",
+        "sizing-guide",
+        "faq",
+        "care-guide",
+    }
+    assert len(PLANLOOM.documents) == 1
+
+
+@pytest.mark.parametrize(
+    ("tenant", "doc"), SEED_DOCUMENTS, ids=lambda value: getattr(value, "key", "")
+)
+def test_every_seed_document_ships_inside_the_package(
+    tenant: SampleTenant, doc: SeedDocument
+) -> None:
+    data = tenant.document_bytes(doc)
+
+    assert detect_source_type(doc.filename, data) == "md"
+    assert doc.title
+    assert len(data) <= 2 * 1024 * 1024, "within the default upload cap"
+
+
+def test_document_ids_are_fixed_and_distinct() -> None:
+    ids = [tenant.document_id(doc) for tenant, doc in SEED_DOCUMENTS]
+
+    assert len(set(ids)) == len(ids)
+    assert VELOURA.document_id(VELOURA.documents[0]) == uuid5(
+        NAMESPACE, f"veloura/documents/{VELOURA.documents[0].key}"
+    )
+
+
+def test_the_whole_corpus_is_at_most_300_chunks() -> None:
+    settings = make_settings()
+    limits = SplitSettings(
+        chunk_size=settings.chunk_size_chars,
+        chunk_overlap=settings.chunk_overlap_chars,
+        max_pdf_pages=settings.max_pdf_pages,
+        max_chunks=settings.max_chunks_per_document,
+    )
+
+    total = sum(
+        len(split_document("md", tenant.document_bytes(doc), limits))
+        for tenant, doc in SEED_DOCUMENTS
+    )
+
+    assert 0 < total <= 300
+
+
+def test_the_returns_document_states_the_refund_policy() -> None:
+    """The same rules as architecture §3.4, which M5's check_refund_policy enforces in code."""
+    (returns,) = [doc for doc in VELOURA.documents if doc.key == "returns-and-refunds"]
+    text = " ".join(VELOURA.document_bytes(returns).decode().lower().split())
+
+    assert "within 30 days of delivery" in text
+    assert "only delivered orders" in text
+    assert "final-sale items can't be refunded" in text

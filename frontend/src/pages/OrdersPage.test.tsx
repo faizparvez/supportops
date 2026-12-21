@@ -11,6 +11,7 @@ const CUSTOMER: UserInfo = {
   tenant_name: 'Veloura Outfitters',
   is_demo: true,
   expires_at: '2026-03-02T12:00:00Z',
+  can_upload: false,
 }
 
 const ORDERS: Order[] = [

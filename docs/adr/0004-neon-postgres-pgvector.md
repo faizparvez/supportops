@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-11-28
 - **Revised:** 2026-12-13 (M0a: every connection, app requests included, uses Neon's **direct** endpoint; the pooled endpoint is not used. See "Direct endpoint only" below.)
+- **Revised:** 2026-12-21 (M2, spec 03: uploaded files are stored in Postgres, `documents.content bytea`, at most about 2 MB each, but only until the document reaches a final state. The fenced `indexed` or `failed` transaction sets the bytes to NULL, so no raw file is kept once it has been processed. The earlier "no storing of raw files" still holds for every finished document.)
 
 ## Context
 

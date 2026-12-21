@@ -12,14 +12,14 @@ flowchart LR
     subgraph Browser
         SPA[Vite + React SPA<br/>served by FastAPI, one origin]
     end
-    subgraph API["FastAPI container (Render free, amd64)"]
+    subgraph API["FastAPI container (Oracle VM after M2; nothing hosted yet)"]
         R[API routers<br/>auth, chat, docs, admin]
         AUTH[Auth dependency<br/>JWT cookie → Principal]
         GR[Graph runner<br/>sole owner of checkpointer]
         RET[Retrieval<br/>hybrid_search + reranker]
         GUARD[Guardrails<br/>injection, PII, output, rate limits]
         LLM[llm.get_model role<br/>budget reserve / reconcile]
-        W[Job worker<br/>asyncio task in lifespan]
+        W[Job worker<br/>lifespan task, or python -m supportops.jobs]
         EMB[fastembed<br/>bge-small + MiniLM-L6]
     end
     subgraph Neon["Neon Postgres (free)"]
@@ -58,7 +58,7 @@ flowchart LR
 | Retrieval | `hybrid_search` (vector top-k + full-text top-k, fused with RRF), optional cross-encoder rerank 20 → 5, wrapped as a LangChain `BaseRetriever` | 0005, 0009, 0010 |
 | Guardrails | Prompt Guard 2 (Groq), Presidio masking, deterministic output checks, Postgres rate limits | 0015–0018 |
 | LLM wrapper | `llm.get_model(role)` for roles `router`, `answer`, `judge`; Groq primary with Gemini fallback; reserves token budget before each call, reconciles after; writes `llm_calls` | 0007, 0008, 0018 |
-| Job worker | `SKIP LOCKED` claim, lease + heartbeat, reaper, fenced completion; runs ingestion, checkpoint pruning, demo-user cleanup (a lifespan task in `demo/cleanup.py` until M2) | 0006 |
+| Job worker | `SKIP LOCKED` claim per tenant, a lease set once at claim (no heartbeat since M2, ADR-0006 revised), lease expiry with backoff, fenced completion; runs ingestion (`jobs/worker.py`). A lifespan task woken by uploads, or `python -m supportops.jobs [--drain]`. Checkpoint pruning joins it later; demo-user cleanup stays a lifespan task in `demo/cleanup.py` | 0006 |
 | Neon Postgres | Everything: relational data, vectors, checkpoints, jobs, counters | 0004, 0013 |
 | Langfuse | Developer traces. The admin dashboard never reads it | 0019 |
 
@@ -110,8 +110,8 @@ erDiagram
 |---|---|---|
 | `tenants` | `id`, `name`, `slug`, `settings jsonb` | Not RLS-scoped (looked up by slug at login). Two rows: Veloura Outfitters, the PM-app tenant |
 | `users` | `id`, `tenant_id`, `email`, `password_hash`, `role` (`admin`\|`customer`), `is_demo`, `can_upload`, `expires_at`, `ip_hash`, `created_at` | `expires_at` and `ip_hash` are set only for ephemeral demo customers (§4.3). `ip_hash` is a keyed hash, never the raw IP. `can_upload` is read on every upload request |
-| `documents` | `id`, `tenant_id`, `title`, `source_type` (`pdf`\|`md`\|`url`), `source_uri`, `status` (`queued`\|`processing`\|`indexed`\|`failed`), `progress jsonb` (windows scanned / total), `error`, `uploaded_by` | Status mirrors the job state one-to-one (ADR-0006) |
-| `chunks` | `id`, `tenant_id`, `document_id`, `ordinal`, `text`, `embedding vector(384)`, `embedding_model`, `tsv tsvector`, `metadata jsonb` (page, heading path), `quarantined bool`, `guard_score` | HNSW index on `embedding`, GIN on `tsv`. Queries refuse to mix `embedding_model`. Quarantined chunks are never retrieved |
+| `documents` | `id`, `tenant_id`, `title`, `filename`, `source_type` (`pdf`\|`md`), `content bytea` (the upload, kept only until `indexed` or `failed`), `content_sha256`, `size_bytes`, `status` (`queued`\|`processing`\|`indexed`\|`failed`), `error` (fixed messages only), `uploaded_by`, `created_at`, `updated_at`, `indexed_at` | Status mirrors the job state (ADR-0006). M2 slim: no `url` type, `source_uri` or `progress`; URL ingestion is deferred and `progress` arrives with M6's scan |
+| `chunks` | `id`, `tenant_id`, `document_id`, `ordinal`, `text`, `embedding vector(384)`, `embedding_model`, `tsv tsvector` (generated from `text`), `metadata jsonb` (page, heading path), `created_at` | HNSW index on `embedding` (cosine), GIN on `tsv`. The worker refuses to mix `embedding_model` in a tenant. `quarantined` and `guard_score` arrive with M6's migration; quarantined chunks will never be retrieved |
 | `conversations` | `id` (= LangGraph `thread_id`, random UUID), `tenant_id`, `customer_id`, `status` (`active`\|`awaiting_approval`\|`escalated`\|`closed`), `intent_last`, `created_at`, `updated_at` | RLS-covered anchor for the ownership guard |
 | `messages` | `id`, `tenant_id`, `conversation_id`, `role` (`user`\|`assistant`\|`system_event`), `content` (masked from M6), `citations jsonb` (chunk IDs + doc titles), `latency_ms` | The display/audit copy of the chat. The graph's own copy lives in checkpoints (§4.4) |
 | `orders` | `id`, `tenant_id`, `customer_id`, `order_number` (e.g. `VO-10023`), `status` (`processing`\|`shipped`\|`delivered`\|`cancelled`\|`returned`), `placed_at`, `delivered_at`, `total_cents`, `currency` | Seeded with dates relative to seed time (§3.4) |
@@ -125,7 +125,7 @@ erDiagram
 
 | Table | Purpose | ADR |
 |---|---|---|
-| `jobs` | `type`, `tenant_id`, `payload`, `status`, `attempts`, `max_attempts`, `locked_by`, `lease_expires_at`, `heartbeat_at`, `run_after`, `last_error` | 0006 |
+| `jobs` | `type` (`ingest_document`), `tenant_id`, `document_id`, `status` (`queued`\|`processing`\|`done`\|`failed`), `attempts`, `max_attempts`, `locked_by`, `lease_expires_at`, `run_after`, `last_error`, `created_at`, `updated_at` | 0006. One active job per document (partial unique index). No `heartbeat_at` (ADR-0006 revised); other job types add a `payload` when they arrive |
 | `rate_counters` | `(scope, key, window_start)` → `count` / `tokens_reserved` / `tokens_used` | 0018 |
 | `llm_calls` | `tenant_id`, `conversation_id`, `role`, `provider`, `model`, `prompt_tokens`, `completion_tokens`, `cost_estimate`, `latency_ms`, `fallback_used` | 0019 |
 | `guard_events` | `tenant_id`, `conversation_id`/`document_id`, `kind` (`injection`\|`pii`\|`output_leak`\|`rate_limit`), `detector`, `score`, `action` (`blocked`\|`flagged`\|`quarantined`) | 0015–0018 |
@@ -291,31 +291,28 @@ Because checkpoints hold raw text, they are the most sensitive store: they're re
 
 ### Flow 1: Admin sets up the knowledge base
 
+As built in M2 (spec 03). The injection scan, `progress` and quarantine arrive with M6; URL ingestion is deferred.
+
 ```mermaid
 sequenceDiagram
     actor A as Admin
     participant API
     participant DB as Neon
     participant W as Worker
-    participant PG as Prompt Guard (Groq)
-    A->>API: POST /documents (file or URL)
-    API->>DB: insert documents(queued) + jobs(queued)
-    API-->>A: 202 {document_id, status: queued}
-    W->>DB: claim job (SKIP LOCKED, lease)
-    W->>DB: documents.status = processing
-    W->>W: parse (pypdf / markdown / trafilatura) → split
-    loop each chunk window (≤512 tokens, throttled ~30/min)
-        W->>PG: scan
-        W->>DB: heartbeat + progress
-    end
-    W->>W: embed (fastembed, bge-small)
-    W->>DB: delete old chunks + insert new (one tx); flagged chunks quarantined
-    W->>DB: documents.status = indexed (fenced on locked_by)
-    A->>API: GET /documents (polls)
-    API-->>A: statuses + progress
+    A->>API: POST /documents (Markdown or PDF file, CSRF header)
+    API->>API: body limit, upload-admin guard, size, empty, type check
+    API->>DB: one tx: insert documents(queued, bytes) + jobs(queued)
+    API-->>A: 202 {id, title, status: queued}
+    API->>W: wake()
+    W->>DB: expire old leases (re-queue with backoff, or fail)
+    W->>DB: claim job (SKIP LOCKED, lease); documents.status = processing
+    W->>W: in a thread: parse (pypdf / Markdown) → split → embed (fastembed, bge-small)
+    W->>DB: one fenced tx: job done (WHERE locked_by = me); delete old chunks + insert new; documents.status = indexed, bytes cleared
+    A->>API: GET /documents (polls every 3 s while queued or processing)
+    API-->>A: statuses, errors, chunk counts
 ```
 
-Failure path: parse error or `max_attempts` reached → `failed` with `error`; repeated 429s → back to `queued` with a later `run_after` (not a failure).
+Failure path: a document problem (broken, encrypted or text-less PDF, over a cap, model mismatch) → `failed` at once with a fixed message. Any other error → back to `queued` with backoff until `max_attempts`, then `failed` with "Indexing failed after N attempts". A worker that dies leaves an expired lease, which the next poll re-queues or fails. A worker that lost its lease writes nothing.
 
 ### Flow 2: Customer asks a policy question
 

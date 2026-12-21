@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from importlib import resources
 from uuid import NAMESPACE_DNS, UUID, uuid5
 
 from supportops.demo.constants import DEMO_ADMIN_EMAIL, SAMPLE_CUSTOMER_EMAIL, VELOURA_SLUG
@@ -76,10 +77,20 @@ class SampleUser:
 
 
 @dataclass(frozen=True)
+class SeedDocument:
+    """A Markdown file shipped in `seed/documents/<tenant slug>/`, seeded like an upload (R32)."""
+
+    key: str
+    filename: str
+    title: str
+
+
+@dataclass(frozen=True)
 class SampleTenant:
     slug: str
     name: str
     users: tuple[SampleUser, ...]
+    documents: tuple[SeedDocument, ...] = ()
 
     @property
     def id(self) -> UUID:
@@ -87,6 +98,14 @@ class SampleTenant:
 
     def user_id(self, user: SampleUser) -> UUID:
         return uuid5(NAMESPACE, f"{self.slug}/{user.email}")
+
+    def document_id(self, document: SeedDocument) -> UUID:
+        return uuid5(NAMESPACE, f"{self.slug}/documents/{document.key}")
+
+    def document_bytes(self, document: SeedDocument) -> bytes:
+        """Read through importlib.resources, so it works from an installed package or image."""
+        folder = resources.files("supportops.seed").joinpath("documents", self.slug)
+        return folder.joinpath(document.filename).read_bytes()
 
 
 def _dated(template: OrderTemplate, now: datetime) -> SampleOrder:
@@ -171,6 +190,13 @@ VELOURA = SampleTenant(
         SampleUser(DEMO_ADMIN_EMAIL, "admin", is_demo=True),
         SampleUser("admin@veloura.example", "admin", can_upload=True, has_password=True),
     ),
+    documents=(
+        SeedDocument("returns-and-refunds", "returns-and-refunds.md", "Returns and refunds"),
+        SeedDocument("shipping", "shipping.md", "Shipping and delivery"),
+        SeedDocument("sizing-guide", "sizing-guide.md", "Sizing guide"),
+        SeedDocument("faq", "faq.md", "Frequently asked questions"),
+        SeedDocument("care-guide", "care-guide.md", "Care guide"),
+    ),
 )
 
 # ---------- Planloom, a project-management app ----------
@@ -198,6 +224,7 @@ PLANLOOM = SampleTenant(
             order_templates=(OrderTemplate("PL-2002", "delivered", 12, 12, (Line(TEAM_PLAN),)),),
         ),
     ),
+    documents=(SeedDocument("getting-started", "getting-started.md", "Getting started"),),
 )
 
 TENANTS = (VELOURA, PLANLOOM)

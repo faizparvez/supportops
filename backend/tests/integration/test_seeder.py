@@ -77,6 +77,9 @@ async def test_seeding_twice_refreshes_dates_without_duplicates(
     assert after_second["tenants"] == 2
     assert after_second["users"] == after_first["users"] + 1, "only the demo customer is new"
     assert after_second["orders"] == after_first["orders"] + copied
+    # Spec 03, R34: the seed documents and their queued jobs are not duplicated.
+    assert after_first["documents"] == after_second["documents"] == 6
+    assert after_first["jobs"] == after_second["jobs"] == 6
     assert demo_before and demo_after == demo_before, "the demo customer kept their own copies"
 
     assert {(o.order_number, o.placed_at) for o in sample_orders} == {

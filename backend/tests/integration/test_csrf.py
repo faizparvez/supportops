@@ -77,9 +77,11 @@ async def test_every_unsafe_route_accepts_the_right_token() -> None:
     for route in unsafe_routes(app):
         async with api_client(app) as client:
             use_session(client, session_token(SETTINGS))
-            status, _ = await call(client, route, await csrf_headers(client))
+            status, body = await call(client, route, await csrf_headers(client))
 
-            assert status != 403, route
+            # A role guard may still answer 403 (a customer can't upload, spec 03); what matters
+            # is that the CSRF check itself let the request through.
+            assert (status, body) != (403, REJECTED), route
 
 
 # R20 (login itself is protected, with a token issued before there is a session)

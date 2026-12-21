@@ -16,7 +16,7 @@ The design and build order live in four docs. Read the relevant one before start
 
 ## Current state
 
-M0a, M0b and M1 done. M1: `tenants`, `users`, `orders` and `order_items` with forced RLS, JWT cookie sessions with CSRF, one-click demo login, seeder, demo-user cleanup, SPA login and orders pages. Render runs the API without a database until the Oracle deploy, which comes next, before M2. See Commands below. The stack is recorded in `docs/adr/` (index: `docs/adr/README.md`). Summary:
+M0a, M0b, M1 and M2 (slim) done. M1: `tenants`, `users`, `orders` and `order_items` with forced RLS, JWT cookie sessions with CSRF, one-click demo login, seeder, demo-user cleanup, SPA login and orders pages. M2: `documents`, `chunks` and `jobs` with forced RLS, Markdown and PDF upload, a `SKIP LOCKED` ingestion worker (`supportops.jobs`) with leases and fenced completion, bge-small embeddings, seeded policy documents, and the admin document list. No Render service was ever created, so nothing is hosted: the Oracle deploy comes next, after M2. See Commands below. The stack is recorded in `docs/adr/` (index: `docs/adr/README.md`). Summary:
 
 - **Backend:** Python 3.13 + uv, FastAPI, SQLAlchemy 2 async + Alembic, psycopg 3.
 - **Frontend:** Vite + React + TypeScript SPA.
@@ -106,6 +106,13 @@ venv/Scripts/python -m alembic -c backend/alembic.ini revision -m "<message>"
 # Seed the dev database (safe to rerun). Migrations and the seeder use DATABASE_URL (owner role);
 # the API uses only APP_DATABASE_URL (supportops_app, which RLS applies to).
 venv/Scripts/python -m supportops.seed
+
+# Models for the worker and the real-model test (once; skips what is present).
+bash scripts/download_models.sh
+
+# Ingestion worker, app role only (APP_DATABASE_URL). Off inside the API in development.
+venv/Scripts/python -m supportops.jobs --drain     # index everything queued, then exit
+venv/Scripts/python -m supportops.jobs             # poll until Ctrl+C
 
 # Eval: not yet (M3).
 ```

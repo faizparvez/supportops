@@ -2,8 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { apiError, stubApi } from '@/test/api'
 
-import { logout, tryAsAdmin, tryAsCustomer } from './auth'
+import { adminLoginErrorMessage, uploadErrorMessage } from '@/lib/errors'
+
+import { adminLogin, logout, tryAsAdmin, tryAsCustomer } from './auth'
 import { ApiError, apiGet, apiPost, RateLimitError, UnauthorizedError } from './client'
+import { fetchDocuments, uploadDocument } from './documents'
 import { fetchOrders } from './orders'
 
 afterEach(() => {
@@ -77,9 +80,97 @@ describe('apiPost', () => {
   })
 
   it('returns who is signed in', async () => {
-    const admin = { role: 'admin', tenant_name: 'Veloura', is_demo: true, expires_at: null }
+    const admin = {
+      role: 'admin',
+      tenant_name: 'Veloura',
+      is_demo: true,
+      expires_at: null,
+      can_upload: false,
+    }
     stubApi({ 'POST /demo/admin': () => Response.json(admin) })
 
     expect(await tryAsAdmin()).toEqual(admin)
+  })
+})
+
+describe('apiPost bodies', () => {
+  function postInit(): RequestInit | undefined {
+    return vi.mocked(fetch).mock.calls.find(([, init]) => init?.method === 'POST')?.[1]
+  }
+
+  it('sends JSON with its content type and the CSRF token', async () => {
+    stubApi({ 'POST /auth/login': () => Response.json({}) })
+
+    await apiPost('/auth/login', { json: { tenant: 'veloura' } })
+
+    const headers = new Headers(postInit()?.headers)
+    expect(headers.get('Content-Type')).toBe('application/json')
+    expect(headers.get('X-CSRF-Token')).toBe('token')
+    expect(postInit()?.body).toBe('{"tenant":"veloura"}')
+  })
+
+  it('sends FormData as is, so the browser sets the multipart boundary', async () => {
+    stubApi({ 'POST /documents': () => Response.json({}, { status: 202 }) })
+    const form = new FormData()
+    form.append('file', new File(['# hi'], 'a.md'))
+
+    await apiPost('/documents', { form })
+
+    const headers = new Headers(postInit()?.headers)
+    expect(headers.get('Content-Type')).toBeNull()
+    expect(headers.get('X-CSRF-Token')).toBe('token')
+    expect(postInit()?.body).toBe(form)
+  })
+})
+
+describe('documents and admin sign-in calls', () => {
+  it('lists documents', async () => {
+    stubApi({ 'GET /documents': () => Response.json([]) })
+
+    expect(await fetchDocuments()).toEqual([])
+  })
+
+  it('uploads the file in a form field named "file"', async () => {
+    const queued = { id: 'd1', title: 'faq.md', status: 'queued' }
+    stubApi({ 'POST /documents': () => Response.json(queued, { status: 202 }) })
+    const file = new File(['# FAQ'], 'faq.md')
+
+    expect(await uploadDocument(file)).toEqual(queued)
+    const body = vi.mocked(fetch).mock.calls.find(([, init]) => init?.method === 'POST')?.[1]?.body
+    expect((body as FormData).get('file')).toBe(file)
+  })
+
+  it('signs an admin in with tenant, email and password', async () => {
+    const admin = {
+      role: 'admin',
+      tenant_name: 'Veloura',
+      is_demo: false,
+      expires_at: null,
+      can_upload: true,
+    }
+    stubApi({ 'POST /auth/login': () => Response.json(admin) })
+
+    expect(await adminLogin({ tenant: 'veloura', email: 'a@b.example', password: 'pw' })).toEqual(
+      admin,
+    )
+  })
+})
+
+describe('error messages', () => {
+  it.each([
+    [403, "You don't have permission to upload documents."],
+    [413, 'This file is too large.'],
+    [415, 'Only Markdown (.md, .markdown) and PDF files are supported.'],
+    [422, 'This file is empty.'],
+    [500, 'Something went wrong. Please try again.'],
+  ])('upload %i reads "%s"', (status, message) => {
+    expect(uploadErrorMessage(new ApiError(status))).toBe(message)
+  })
+
+  it('admin sign-in failures never say which field was wrong', () => {
+    expect(adminLoginErrorMessage(new UnauthorizedError())).toBe(
+      'Sign-in failed. Check your details and try again.',
+    )
+    expect(adminLoginErrorMessage(new ApiError(503))).toBe('Something went wrong. Please try again.')
   })
 })

@@ -8,6 +8,7 @@
 - **Revised:** 2026-12-17 (M0b: CI measurements recorded; the switch trigger fired; Oracle planned before M2. The host switch itself will be a new ADR superseding this one's host decision.)
 - **Revised:** 2026-12-15 (M0b: free-instance limits confirmed in the Render dashboard; the trigger is defined as peak RSS against 460.8 MiB; the deploy pipeline is GHCR plus a deploy hook; health timeouts tightened to 3 s connect / 4 s overall.)
 - **Revised:** 2026-12-20 (M1: ADR-0024 makes the SPA same-origin, served by FastAPI at launch, so the Cloudflare Pages lines below no longer apply.)
+- **Revised:** 2026-12-21 (M2, spec 03: no Render service was ever created, since the deploy hook secret was never set, so nothing is hosted yet and the lines below that describe Render as running are plans, not facts. The Oracle migration is reordered to come **after** M2, so the VM is sized for the real worker and embedding workload. The host decision here is unchanged, and the earlier text is not rewritten.)
 
 ## Context
 

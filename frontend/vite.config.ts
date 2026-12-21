@@ -18,7 +18,7 @@ export default defineConfig({
     strictPort: true, // fail instead of moving to a port the docs don't mention
     // The browser sees one origin, so the SameSite=Lax session cookie just works (ADR-0024).
     // These match by prefix, which is why the SPA's own pages live under /app.
-    proxy: { '/auth': API, '/demo': API, '/orders': API, '/health': API },
+    proxy: { '/auth': API, '/demo': API, '/orders': API, '/documents': API, '/health': API },
   },
   test: {
     environment: 'jsdom',

@@ -13,8 +13,8 @@ Each milestone lists: Goal · Tasks · Acceptance criteria · Tests required · 
 | M0a | Scaffold + CI | `GET /health` locally and in CI |
 | M0b | Memory spike + Render deploy | Skeleton API live on Render; RAM measured; host decided |
 | M1 | Auth, tenants, isolation | One-click login as customer/admin; ephemeral demo customers with their own orders |
-| Oracle | Oracle migration (before M2) | API served from the Oracle VM; new ADR supersedes ADR-0023's host decision |
-| M2 | Document ingestion | Upload a policy PDF, watch `queued → indexed` |
+| M2 | Document ingestion (slim) | Upload a policy PDF or Markdown file, watch `queued → indexed` |
+| Oracle | Oracle migration (after M2) | API and worker served from the Oracle VM; new ADR supersedes ADR-0023's host decision |
 | M3 | RAG chat + golden eval v1 | **Streaming cited answers and honest "I don't know"** |
 | M4 | LangGraph router + order tools | "Where is my order VO-10023?" with real data |
 | M5 | Human-in-the-loop refunds | Refund pauses, admin approves, chat resumes |
@@ -58,7 +58,7 @@ Each milestone lists: Goal · Tasks · Acceptance criteria · Tests required · 
 - **Eval metric moved:** none; produces the RAM / cold-start baseline.
 - **AI concepts:** CPU-only model serving (ONNX), model memory budgeting.
 - **⚠ Constraint risks:** this *is* the risk check. Render's 512 MB is unconfirmed; spaCy + two ONNX models + LangChain imports may not fit. Fallback plan exists (Oracle).
-- **Result (2026-12-17):** the trigger fired. With the reranker on, the spike was OOM-killed at 512 MiB in CI; with the reranker off it peaked at 493.2 MiB (96.3%). ADR-0023 records "Oracle planned before M2". Render hosts the skeleton (spike and reranker off) until then.
+- **Result (2026-12-17):** the trigger fired. With the reranker on, the spike was OOM-killed at 512 MiB in CI; with the reranker off it peaked at 493.2 MiB (96.3%). ADR-0023 records "Oracle planned before M2". Render hosts the skeleton (spike and reranker off) until then. *Revised 2026-12-21:* no Render service was ever created, so nothing is hosted; the Oracle migration now follows M2 (see below).
 
 ## M1: Auth, tenants and tenant isolation
 
@@ -82,28 +82,35 @@ Each milestone lists: Goal · Tasks · Acceptance criteria · Tests required · 
 - **AI concepts:** multi-tenant data isolation for AI apps (the foundation for "the AI only sees your data").
 - **⚠ Constraint risks:** `SET LOCAL` needs a transaction; with Neon's pooled (transaction-mode) endpoint, session settings outside a transaction don't stick. Demo-user rows add to Neon's 1 GB, so TTL cleanup matters.
 
-## Oracle migration (before M2)
-
-- **Goal:** move the API to the Oracle Always Free ARM VM before M2 adds the ingestion worker and the embedding workload, because the M0b measurements show the real dependency set doesn't fit Render free (ADR-0023, "Measurements (M0b)").
-- **Tasks:** a **new ADR superseding ADR-0023's host decision** (`docs/adr/README.md`: decisions are changed by a superseding ADR, never by rewriting); a `linux/arm64` image build in CI; a VM runbook (Docker, TLS via Caddy, OS updates, firewall); a deploy path from GHCR to the VM; the CI gating smoke's `--memory` set from the 2g stand-in to the VM's real memory limit.
-- **Acceptance criteria:** `/health` answers from the VM with `db: ok`; the spike runs there with the reranker on and no OOM kill; the measurements are recorded in the new ADR.
-
 ## M2: Document ingestion pipeline
 
-- **Goal:** admins upload PDF, Markdown or a URL and watch it become searchable.
-- **Tasks:**
-  - `documents`, `chunks` (vector(384), tsvector, HNSW + GIN), `jobs` migrations with RLS.
-  - Worker: `SKIP LOCKED` claim, lease + heartbeat, reaper with backoff and `max_attempts`, fenced completion (ADR-0006); separate command locally, lifespan task in production.
-  - Pipeline: load (pypdf, Markdown, trafilatura) → `MarkdownHeaderTextSplitter` + `RecursiveCharacterTextSplitter` → **injection scan stub** (heuristic only; Prompt Guard arrives in M6) → embed (fastembed, onnxruntime threads capped at 4) → delete-and-insert chunks in one transaction.
-  - `Embedder` interface tied to one model ID, stored on each chunk.
-  - Veloura's policy documents (returns, shipping, sizing, FAQ, care guide) written as fictional Markdown/PDF and seeded through the pipeline; one tiny PM-app doc.
-  - Admin UI: upload form, document list with status and progress.
-  - Move the demo-user TTL cleanup from M1's lifespan task to a periodic job.
-- **Acceptance criteria:** uploading each format reaches `indexed`; a broken PDF reaches `failed` with an error; killing the worker mid-job leads to a re-queue after the lease expires; re-indexing doesn't duplicate chunks.
-- **Tests required:** lease rules (killed worker re-queued; stale worker can't complete a re-claimed job; `max_attempts` → `failed`; 429 storm delays without failing), idempotent re-index, chunk RLS isolation, embedding model mismatch refused.
+- **Revised 2026-12-21 (spec 03, "M2 slim"):** the scope below is what was built. The deferred items are listed at the end of this section.
+- **Goal:** admins upload PDF or Markdown and watch it become searchable.
+- **Tasks (built):**
+  - `documents`, `chunks` (vector(384), generated tsvector, HNSW + GIN), `jobs` in one migration, with forced RLS and composite tenant foreign keys. Uploaded bytes are stored in `documents.content` until the document is `indexed` or `failed` (ADR-0004, revised).
+  - Worker: `SKIP LOCKED` claim per tenant, a lease set once at claim (no heartbeat), lease expiry with backoff and `max_attempts`, fenced completion (ADR-0006, revised). `python -m supportops.jobs [--drain]` locally; a lifespan task in production, woken by uploads.
+  - Pipeline: load (pypdf, Markdown) → `MarkdownHeaderTextSplitter` + `RecursiveCharacterTextSplitter` → embed (fastembed bge-small, in a thread) → delete-and-insert chunks in the fenced transaction. Page and chunk caps; fixed error messages.
+  - `Embedder` interface tied to one model ID, stored on each chunk; a tenant never mixes models.
+  - Five fictional Veloura policy documents (returns, shipping, sizing, FAQ, care guide) and one PM-app document, seeded as queued jobs that the worker indexes.
+  - Admin UI: upload form (upload admin only), document list that polls while anything is queued or processing, and an "Admin sign-in" form.
+- **Acceptance criteria:** Markdown and PDF uploads reach `indexed`; a broken, encrypted or text-less PDF reaches `failed` with a fixed message; a killed worker's job is re-queued after the lease expires; a stale worker can't complete a re-claimed job; re-indexing doesn't duplicate chunks.
+- **Tests required:** lease rules (killed worker re-queued; stale worker fenced; `max_attempts` → `failed`; two workers process each job once), idempotent re-index, chunk and job RLS isolation, repository isolation probes, embedding model mismatch refused, one real-model test in CI.
+- **Deferred (not in M2 slim):**
+  - URL ingestion (trafilatura): later, if the demo needs it.
+  - Lease heartbeat and the 429-storm test: no rate-limited API is called yet (ADR-0006, revised).
+  - Injection-scan stub, `documents.progress`, quarantined chunks (`quarantined`, `guard_score`): M6 adds them with its own migration.
+  - Moving the demo-user TTL cleanup to a periodic job: it stays M1's lifespan task.
 - **Eval metric moved:** none yet; produces the indexed corpus the golden set will label.
 - **AI concepts:** document ingestion, chunking strategy, local CPU embeddings, background processing for AI pipelines.
-- **⚠ Constraint risks:** embedding batches on a 15 W laptop CPU throttle; corpus kept small (a few hundred chunks).
+- **⚠ Constraint risks:** embedding batches on a 15 W laptop CPU throttle; corpus kept small (45 chunks today, capped at 300 for the seed corpus).
+
+## Oracle migration (after M2)
+
+- **Revised 2026-12-21 (spec 03):** moved from before M2 to after it. No Render service was ever created (the CI deploy hook was never set), so nothing is hosted yet and there is nothing to migrate from. Building M2 first lets the Oracle feature size the VM for the real workload, worker and embedding model included. Until then the worker runs locally (`--drain`) and in CI. The host decision in ADR-0023 is unchanged.
+
+- **Goal:** serve the API and its ingestion worker from the Oracle Always Free ARM VM, because the M0b measurements show the real dependency set doesn't fit Render free (ADR-0023, "Measurements (M0b)").
+- **Tasks:** a **new ADR superseding ADR-0023's host decision** (`docs/adr/README.md`: decisions are changed by a superseding ADR, never by rewriting); a `linux/arm64` image build in CI; a VM runbook (Docker, TLS via Caddy, OS updates, firewall); a deploy path from GHCR to the VM; the CI gating smoke's `--memory` set from the 2g stand-in to the VM's real memory limit.
+- **Acceptance criteria:** `/health` answers from the VM with `db: ok`; the spike runs there with the reranker on and no OOM kill; the measurements are recorded in the new ADR.
 
 ## M3: RAG chat with streaming, citations, "I don't know" + golden eval v1
 

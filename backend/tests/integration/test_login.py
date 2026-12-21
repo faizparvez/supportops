@@ -45,7 +45,13 @@ async def test_login_gives_a_session_with_role_and_tenant(api_app: FastAPI) -> N
         me = await client.get("/auth/me")
         token = client.cookies[SESSION_COOKIE]
 
-    expected = {"role": "admin", "tenant_name": "Tenant-A", "is_demo": False, "expires_at": None}
+    expected = {
+        "role": "admin",
+        "tenant_name": "Tenant-A",
+        "is_demo": False,
+        "expires_at": None,
+        "can_upload": True,
+    }
     assert (response.status_code, response.json()) == (200, expected)
     assert me.json() == expected
     assert token not in response.text

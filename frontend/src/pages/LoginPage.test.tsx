@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { apiError, stubApi } from '@/test/api'
@@ -76,5 +76,55 @@ describe('LoginPage', () => {
     renderApp('/app/login')
 
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
+  })
+})
+
+describe('LoginPage admin sign-in', () => {
+  const UPLOAD_ADMIN = {
+    role: 'admin',
+    tenant_name: 'Veloura Outfitters',
+    is_demo: false,
+    expires_at: null,
+    can_upload: true,
+  }
+
+  function fillIn(tenant: string, email: string, password: string) {
+    const form = screen.getByRole('form', { name: 'Admin sign-in' })
+    fireEvent.change(within(form).getByLabelText('Company'), { target: { value: tenant } })
+    fireEvent.change(within(form).getByLabelText('Email'), { target: { value: email } })
+    fireEvent.change(within(form).getByLabelText('Password'), { target: { value: password } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Sign in' }))
+  }
+
+  it('signs in with POST /auth/login and opens the admin pages', async () => {
+    stubApi({
+      'POST /auth/login': () => Response.json(UPLOAD_ADMIN),
+      'GET /auth/me': () => Response.json(UPLOAD_ADMIN),
+      'GET /documents': () => Response.json([]),
+    })
+    renderApp('/app/login')
+
+    fillIn('veloura', 'admin@veloura.example', 'a-long-password')
+
+    expect(await screen.findByRole('heading', { name: 'Admin' })).toBeInTheDocument()
+    const post = vi.mocked(fetch).mock.calls.find(([url]) => url === '/auth/login')?.[1]
+    expect(JSON.parse(post?.body as string)).toEqual({
+      tenant: 'veloura',
+      email: 'admin@veloura.example',
+      password: 'a-long-password',
+    })
+    expect(new Headers(post?.headers).get('X-CSRF-Token')).toBe('token')
+  })
+
+  it('says only that sign-in failed, never which field was wrong', async () => {
+    stubApi({ 'POST /auth/login': () => apiError(401) })
+    renderApp('/app/login')
+
+    fillIn('veloura', 'nobody@veloura.example', 'wrong')
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Sign-in failed. Check your details and try again.')
+    expect(alert.textContent).not.toMatch(/email|password|company|tenant/i)
+    expect(screen.getByRole('button', { name: 'Try as admin' })).toBeInTheDocument()
   })
 })

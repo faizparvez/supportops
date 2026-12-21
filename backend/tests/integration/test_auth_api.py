@@ -23,12 +23,14 @@ async def test_me_for_a_customer_and_an_admin(
 ) -> None:
     a, b = two_tenants.a, two_tenants.b
     admin_b = insert_admin(owner_conn, b.id)
+    upload_admin_a = insert_admin(owner_conn, a.id, email="upload@staff.example", can_upload=True)
     people = [
-        (a, two_tenants.a1.id, "customer", "Tenant-A"),
-        (b, admin_b, "admin", "Tenant-B"),
+        (a, two_tenants.a1.id, "customer", "Tenant-A", False),
+        (b, admin_b, "admin", "Tenant-B", False),
+        (a, upload_admin_a, "admin", "Tenant-A", True),  # R12: read from the user's row
     ]
 
-    for tenant, user_id, role, tenant_name in people:
+    for tenant, user_id, role, tenant_name, can_upload in people:
         async with api_client(api_app) as client:
             token = session_token(api_settings, tenant_id=tenant.id, user_id=user_id, role=role)
             use_session(client, token)
@@ -40,6 +42,7 @@ async def test_me_for_a_customer_and_an_admin(
             "tenant_name": tenant_name,
             "is_demo": False,
             "expires_at": None,
+            "can_upload": can_upload,
         }
 
 
