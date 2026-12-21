@@ -25,6 +25,7 @@ dependencies = [
     "python-multipart>=0.0.37",
     "spacy>=3.8.21,<3.9",  # en_core_web_sm 3.8.0 must match spaCy's minor version
     "sqlalchemy[asyncio]>=2.1.9",
+    "sse-starlette>=4.0.1",
     "uvicorn[standard]>=0.55.0",
 ]
 
@@ -57,7 +58,7 @@ default-groups = ["dev"]
 [tool.ruff]
 line-length = 100
 target-version = "py313"
-src = ["backend/src", "backend/tests"]
+src = ["backend/src", "backend/tests", "."]
 extend-exclude = ["frontend", "venv", "docs"]
 
 [tool.ruff.lint]
@@ -73,7 +74,8 @@ select = ["E", "W", "F", "I", "B", "UP", "ASYNC", "S", "SIM", "RUF"]
 python_version = "3.13"
 strict = true
 mypy_path = "backend/src"
-packages = ["supportops"]
+# files (not packages) so the eval package at the repo root is checked too.
+files = ["backend/src/supportops", "eval"]
 plugins = ["pydantic.mypy"]
 
 # These ship no type hints (no py.typed). Scoped narrowly so typed packages are still checked.
@@ -84,6 +86,8 @@ ignore_missing_imports = true
 # ---------- pytest ----------
 [tool.pytest.ini_options]
 testpaths = ["backend/tests"]
+# The repo root on sys.path, so tests can import the eval package.
+pythonpath = ["."]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 markers = [

@@ -1,4 +1,5 @@
-"""SQLAlchemy models: M1's four tables (spec 02) and M2's ingestion tables (spec 03).
+"""SQLAlchemy models: M1's four tables (spec 02), M2's ingestion tables (spec 03) and M3's
+conversations, messages, LLM calls and rate counters (spec 04).
 
 The migration is the source of truth for RLS and grants, which models can't express.
 """
@@ -8,6 +9,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
+    BigInteger,
     CheckConstraint,
     Computed,
     DateTime,
@@ -275,4 +277,135 @@ class Job(Base):
     # Exception type and message, cut to 500 characters. Never returned by the API.
     last_error: Mapped[str | None]
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class Conversation(Base):
+    """One customer's chat. Its tenant and customer always come from the session (R38)."""
+
+    __tablename__ = "conversations"
+    __table_args__ = (
+        # Target of the composite foreign keys on messages and llm_calls (R2).
+        UniqueConstraint("tenant_id", "id", name="uq_conversations_tenant_id_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "customer_id"],
+            ["users.tenant_id", "users.id"],
+            name="fk_conversations_customer",
+            ondelete="CASCADE",
+        ),
+        CheckConstraint(
+            "status IN ('active', 'awaiting_approval', 'escalated', 'closed')", name="status"
+        ),
+        Index("ix_conversations_tenant_customer", "tenant_id", "customer_id", "created_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    tenant_id: Mapped[UUID] = mapped_column(
+        ForeignKey("tenants.id", name="fk_conversations_tenant")
+    )
+    customer_id: Mapped[UUID]
+    status: Mapped[str] = mapped_column(server_default=text("'active'"), default="active")
+    # Filled by M4's intent classifier.
+    intent_last: Mapped[str | None]
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class Message(Base):
+    """One turn of a conversation. Only answers that passed the citation check are saved (R37)."""
+
+    __tablename__ = "messages"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "conversation_id"],
+            ["conversations.tenant_id", "conversations.id"],
+            name="fk_messages_conversation",
+            ondelete="CASCADE",
+        ),
+        CheckConstraint("role IN ('user', 'assistant', 'system_event')", name="role"),
+        CheckConstraint("latency_ms IS NULL OR latency_ms >= 0", name="latency_ms"),
+        CheckConstraint("jsonb_typeof(citations) = 'array'", name="citations_array"),
+        Index(
+            "ix_messages_tenant_conversation_created", "tenant_id", "conversation_id", "created_at"
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    tenant_id: Mapped[UUID]
+    conversation_id: Mapped[UUID]
+    role: Mapped[str]
+    content: Mapped[str]
+    # [{"label": 1, "chunk_id": ..., "document_id": ..., "title": ...}] (R3).
+    citations: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, server_default=text("'[]'::jsonb"), default=list
+    )
+    latency_ms: Mapped[int | None]
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class LlmCall(Base):
+    """One logical LLM call: the model that answered (or was refused), tokens and outcome (R22)."""
+
+    __tablename__ = "llm_calls"
+    __table_args__ = (
+        # SET NULL on the conversation column only: the usage row and its tenant outlive the
+        # conversation, so cost stays countable after demo cleanup (PostgreSQL 15+).
+        ForeignKeyConstraint(
+            ["tenant_id", "conversation_id"],
+            ["conversations.tenant_id", "conversations.id"],
+            name="fk_llm_calls_conversation",
+            ondelete="SET NULL (conversation_id)",
+        ),
+        CheckConstraint("status IN ('ok', 'error', 'refused')", name="status"),
+        CheckConstraint("role IN ('answer')", name="role"),
+        CheckConstraint("prompt_tokens >= 0", name="prompt_tokens"),
+        CheckConstraint("completion_tokens >= 0", name="completion_tokens"),
+        Index("ix_llm_calls_tenant_created", "tenant_id", "created_at"),
+        # Keeps the SET NULL cascade from scanning the whole table.
+        Index("ix_llm_calls_tenant_conversation", "tenant_id", "conversation_id"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    # Its own key to tenants: conversation_id may be NULL, so the composite key can't cover it.
+    tenant_id: Mapped[UUID] = mapped_column(ForeignKey("tenants.id", name="fk_llm_calls_tenant"))
+    conversation_id: Mapped[UUID | None]
+    role: Mapped[str]
+    provider: Mapped[str]
+    model: Mapped[str]
+    prompt_tokens: Mapped[int]
+    completion_tokens: Mapped[int]
+    # False when the provider sent no usage and the tokens are our estimate.
+    usage_reported: Mapped[bool]
+    latency_ms: Mapped[int | None]
+    fallback_used: Mapped[bool] = mapped_column(server_default=text("false"), default=False)
+    status: Mapped[str]
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class RateCounter(Base):
+    """A counter for one limit window: model pools, per-IP chat, login failures (R24, R25).
+
+    No tenant_id and no RLS: keys are pool names or keyed hashes, never tenant data.
+    """
+
+    __tablename__ = "rate_counters"
+    __table_args__ = (
+        CheckConstraint(
+            "scope IN ('llm_model_day', 'chat_ip_hour', 'chat_ip_day', 'login_ip',"
+            " 'login_account')",
+            name="scope",
+        ),
+        CheckConstraint("count >= 0", name="count"),
+        # A double release then fails loudly instead of creating budget.
+        CheckConstraint("tokens_reserved >= 0", name="tokens_reserved"),
+        CheckConstraint("tokens_used >= 0", name="tokens_used"),
+        Index("ix_rate_counters_window", "window_start"),
+    )
+
+    scope: Mapped[str] = mapped_column(primary_key=True)
+    key: Mapped[str] = mapped_column(primary_key=True)
+    window_start: Mapped[datetime] = mapped_column(primary_key=True)
+    count: Mapped[int] = mapped_column(server_default=text("0"), default=0)
+    tokens_reserved: Mapped[int] = mapped_column(BigInteger, server_default=text("0"), default=0)
+    tokens_used: Mapped[int] = mapped_column(BigInteger, server_default=text("0"), default=0)
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now())

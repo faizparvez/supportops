@@ -21,6 +21,7 @@ import pytest
 from support.tenants import set_tenant
 from supportops.config import get_settings
 from supportops.retrieval.embedder import EMBEDDING_DIMENSION, INDEX_MODEL_ID
+from supportops.retrieval.reranker import FastembedReranker
 from supportops.seed.data import TENANTS
 
 pytestmark = [pytest.mark.integration, pytest.mark.real_model]
@@ -40,6 +41,33 @@ def tokenizer_file() -> Path:
     if os.environ.get("REQUIRE_REAL_MODEL") == "1":
         pytest.fail(f"REQUIRE_REAL_MODEL=1 but {reason}")
     pytest.skip(reason)
+
+
+def require_reranker_files() -> None:
+    """Skip (or fail in CI) when the MiniLM-L6 files haven't been downloaded."""
+    if any(get_settings().models_dir.glob("models--Xenova--ms-marco-MiniLM-L-6-v2/snapshots/*")):
+        return
+    reason = "MiniLM-L6 model files missing: run `bash scripts/download_models.sh`"
+    if os.environ.get("REQUIRE_REAL_MODEL") == "1":
+        pytest.fail(f"REQUIRE_REAL_MODEL=1 but {reason}")
+    pytest.skip(reason)
+
+
+# Spec 04, AC9 (the real cross-encoder ranks the obviously relevant text first)
+def test_real_reranker_puts_the_relevant_text_first() -> None:
+    require_reranker_files()
+    settings = get_settings()
+    reranker = FastembedReranker(settings.models_dir, settings.onnx_threads)
+    texts = [
+        "Our sneakers are made from vegan leather.",
+        "Returns are accepted within 30 days of delivery for a full refund.",
+        "Standard delivery takes three to five business days.",
+    ]
+
+    scores = reranker.rerank("How long do I have to return an item?", texts)
+
+    assert len(scores) == 3
+    assert max(range(3), key=lambda i: scores[i]) == 1
 
 
 async def test_real_model_indexes_the_seed_corpus(

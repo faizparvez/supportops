@@ -16,6 +16,7 @@ from supportops.config import Settings, get_settings
 from supportops.db.engine import Database, open_database
 from supportops.demo.cleanup import cleanup_loop
 from supportops.jobs.worker import Worker
+from supportops.retrieval.models import ModelCache
 
 WorkerFactory = Callable[[AsyncEngine], Worker]
 
@@ -45,7 +46,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     tasks = [cleanup]
     if settings.worker_in_process:
         # The model loads on the first job, not here, so startup stays fast (R13, R28).
-        factory: WorkerFactory = app.state.worker_factory or (lambda e: Worker(e, settings))
+        # The default worker gets its embedder from the shared cache, so the chat and the worker
+        # hold one copy of bge-small between them.
+        models: ModelCache = app.state.models
+        factory: WorkerFactory = app.state.worker_factory or (
+            lambda e: Worker(e, settings, embedder_factory=models.embedder)
+        )
         app.state.worker = factory(database.engine)
         tasks.append(asyncio.create_task(app.state.worker.run_forever(), name="ingestion-worker"))
     yield
@@ -74,6 +80,8 @@ def create_app(
     # Built from this app's own settings, so two apps never share a database by accident (R39).
     app.state.database = open_database(settings)
     app.state.worker_factory = worker_factory
+    # Cheap to build: models load on first use, in a thread (spec 04, R14).
+    app.state.models = ModelCache(settings)
     # Set by the lifespan when the worker runs; the upload route wakes it (R23).
     app.state.worker = None
     app.add_middleware(

@@ -9,7 +9,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import psycopg
 import pytest
@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from support.api import api_client
 from support.settings import make_settings
-from support.tenants import snapshot
+from support.tenants import insert_conversation, insert_message, set_tenant, snapshot
 from supportops.config import Settings
 from supportops.db.engine import Database
 from supportops.db.repositories.orders import copy_orders
@@ -79,6 +79,51 @@ async def test_only_expired_demo_users_and_their_orders_go(
 
     assert all_rows(owner_conn) == before
     assert await purge_expired_demo_users(app_engine, now) == 0
+
+
+def add_conversation(conn: psycopg.Connection, tenant: SampleTenant, customer_id: UUID) -> UUID:
+    """One conversation with one message for this customer, inserted as the owner."""
+    conversation_id = uuid4()
+    with conn.transaction():
+        set_tenant(conn, tenant.id)
+        insert_conversation(
+            conn, conversation_id=conversation_id, tenant_id=tenant.id, customer_id=customer_id
+        )
+        insert_message(
+            conn, message_id=uuid4(), tenant_id=tenant.id, conversation_id=conversation_id
+        )
+    return conversation_id
+
+
+# Spec 04, AC3 (conversations and messages cascade from the user; the cleanup code is unchanged)
+@pytest.mark.integration
+async def test_expired_demo_customers_conversations_and_messages_go(
+    app_engine: AsyncEngine, seed_database: SeedDatabase, owner_conn: psycopg.Connection
+) -> None:
+    await seed_database()
+    now = datetime.now(UTC)
+    active = await add_demo_customer(
+        app_engine, VELOURA, now=now, expires_at=now + timedelta(minutes=1)
+    )
+    expired = await add_demo_customer(
+        app_engine, VELOURA, now=now, expires_at=now - timedelta(seconds=1)
+    )
+    kept = add_conversation(owner_conn, VELOURA, active)
+    gone = add_conversation(owner_conn, VELOURA, expired)
+    before = all_rows(owner_conn)
+    assert {kept, gone} <= before.keys()
+
+    assert await purge_expired_demo_users(app_engine, now) == 1
+
+    after = all_rows(owner_conn)
+    assert kept in after
+    assert gone not in after
+    gone_rows = {id_ for id_, row in before.items() if str(gone) in row}
+    assert len(gone_rows) == 2, "the conversation and its message"
+    assert gone_rows.isdisjoint(after)
+    assert {id_ for id_, row in after.items() if str(kept) in row} == {
+        id_ for id_, row in before.items() if str(kept) in row
+    }
 
 
 # CR1 (one tenant's failure is logged and the next tenant is still cleaned; the run still fails)

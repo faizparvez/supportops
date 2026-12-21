@@ -1,0 +1,91 @@
+"""The eval command: `python -m eval.run --suite deterministic|llm` (eval plan, spec 04 R16-R18).
+
+Exit codes: 0 success; 1 a crash or a cross-tenant leak; 2 the run refused to start.
+"""
+
+import argparse
+import asyncio
+import os
+import sys
+import traceback
+from collections.abc import Callable, Coroutine
+from pathlib import Path
+from typing import Any
+
+from eval.results import (
+    DEFAULT_OUTPUT_DIR,
+    EvalResult,
+    append_summary,
+    markdown_table,
+    write_result,
+)
+from supportops.config import Settings
+from supportops.eventloop import selector_loop
+
+
+class Refused(Exception):
+    """The run can't start safely; the message says why. Exit code 2."""
+
+
+Suite = Callable[[argparse.Namespace], Coroutine[Any, Any, EvalResult]]
+
+
+async def _deterministic(args: argparse.Namespace) -> EvalResult:
+    settings = Settings()
+    if settings.test_database_url is None or settings.test_app_database_url is None:
+        raise Refused(
+            "TEST_DATABASE_URL and TEST_APP_DATABASE_URL must be set: the deterministic suite "
+            "migrates, resets and seeds that database, so it never uses the dev one"
+        )
+    # Imported here: it loads the embedding models.
+    from eval.deterministic import run_deterministic
+
+    return await run_deterministic(settings)
+
+
+async def _llm(args: argparse.Namespace) -> EvalResult:
+    raise Refused("--suite llm is not available yet (spec 04, T35)")
+
+
+SUITES: dict[str, Suite] = {"deterministic": _deterministic, "llm": _llm}
+
+
+def parse_args(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="python -m eval.run", description=__doc__)
+    parser.add_argument("--suite", choices=sorted(SUITES), required=True)
+    parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
+    parser.add_argument("--summary", type=Path, help="append the Markdown table to this file")
+    parser.add_argument("--ids", help="comma-separated question IDs (llm suite)")
+    parser.add_argument("--model", help="first model of the chain (llm suite)")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run one suite; print and save its result. Returns the process exit code."""
+    args = parse_args(argv)
+    if args.suite == "llm" and os.environ.get("CI"):
+        print("Refused: --suite llm calls real models and never runs in CI", file=sys.stderr)
+        return 2
+    try:
+        result: EvalResult = asyncio.run(SUITES[args.suite](args), loop_factory=selector_loop)
+    except Refused as refusal:
+        print(f"Refused: {refusal}", file=sys.stderr)
+        return 2
+    except Exception:
+        traceback.print_exc()
+        return 1
+
+    table = markdown_table(result)
+    print(table)
+    path = write_result(result, args.output_dir)
+    print(f"Result written to {path}")
+    if args.summary:
+        append_summary(args.summary, result)
+    if result.leak_count > 0:
+        print(f"FAIL: {result.leak_count} cross-tenant leak(s)", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

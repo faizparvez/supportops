@@ -91,6 +91,10 @@ class SampleTenant:
     name: str
     users: tuple[SampleUser, ...]
     documents: tuple[SeedDocument, ...] = ()
+    # Shown as buttons in an empty chat; each is answered by one of the tenant's documents.
+    starter_questions: tuple[str, ...] = ()
+    # Offered with "Talk to a person" when the assistant can't answer (R36).
+    support_contact: str = ""
 
     @property
     def id(self) -> UUID:
@@ -197,6 +201,13 @@ VELOURA = SampleTenant(
         SeedDocument("faq", "faq.md", "Frequently asked questions"),
         SeedDocument("care-guide", "care-guide.md", "Care guide"),
     ),
+    starter_questions=(
+        "How long do I have to return an item?",
+        "Can I get a refund on a final-sale item?",
+        "How long does standard delivery take?",
+        "Does the Courtside Leather sneaker run small?",
+    ),
+    support_contact="help@veloura.example",
 )
 
 # ---------- Planloom, a project-management app ----------
@@ -225,6 +236,12 @@ PLANLOOM = SampleTenant(
         ),
     ),
     documents=(SeedDocument("getting-started", "getting-started.md", "Getting started"),),
+    starter_questions=(
+        "How do I create my first board?",
+        "How do I invite my team?",
+        "How does Planloom bill the Team plan?",
+    ),
+    support_contact="support@planloom.example",
 )
 
 TENANTS = (VELOURA, PLANLOOM)

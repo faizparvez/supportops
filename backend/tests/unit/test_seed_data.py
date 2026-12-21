@@ -188,3 +188,13 @@ def test_the_returns_document_states_the_refund_policy() -> None:
     assert "within 30 days of delivery" in text
     assert "only delivered orders" in text
     assert "final-sale items can't be refunded" in text
+
+
+# Spec 04, AC36 (R44): every tenant offers a few starter questions and a support contact
+@pytest.mark.parametrize("tenant", [VELOURA, PLANLOOM], ids=lambda t: t.slug)
+def test_each_tenant_has_starter_questions_and_a_support_contact(tenant: SampleTenant) -> None:
+    assert 3 <= len(tenant.starter_questions) <= 5
+    assert len(set(tenant.starter_questions)) == len(tenant.starter_questions)
+    assert all(question.endswith("?") for question in tenant.starter_questions)
+    assert tenant.support_contact.endswith(".example"), "a reserved domain, never a real one"
+    assert "@" in tenant.support_contact

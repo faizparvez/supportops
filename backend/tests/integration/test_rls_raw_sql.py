@@ -1,6 +1,7 @@
 """RLS alone, with no application code: raw SQL as the app role.
 
 M1: AC4, AC10, R6, R7. Spec 03 adds documents, chunks and jobs (AC2, AC3) through TENANT_TABLES.
+Spec 04 adds conversations, messages and llm_calls (AC1, AC2) the same way.
 """
 
 from uuid import uuid4
@@ -14,9 +15,12 @@ from support.tenants import (
     TENANT_TABLES,
     TwoTenants,
     insert_chunk,
+    insert_conversation,
     insert_document,
     insert_item,
     insert_job,
+    insert_llm_call,
+    insert_message,
     insert_order,
     set_tenant,
 )
@@ -65,6 +69,21 @@ def insert_for_b(conn: psycopg.Connection, world: TwoTenants, table: str) -> Non
             tenant_id=world.b.id,
             document_id=world.b.indexed_document.id,
             status="done",
+        )
+    elif table == "conversations":
+        insert_conversation(
+            conn, conversation_id=uuid4(), tenant_id=world.b.id, customer_id=world.b1.id
+        )
+    elif table == "messages":
+        insert_message(
+            conn, message_id=uuid4(), tenant_id=world.b.id, conversation_id=world.b.conversation.id
+        )
+    elif table == "llm_calls":
+        insert_llm_call(
+            conn,
+            llm_call_id=uuid4(),
+            tenant_id=world.b.id,
+            conversation_id=world.b.conversation.id,
         )
     else:
         raise AssertionError(f"no tenant B insert for {table}")
@@ -202,8 +221,9 @@ def test_app_role_cannot_write_tenants(
         app_conn.execute(statement)  # type: ignore[call-overload]
 
 
-# Design "Grants": TRUNCATE ignores RLS, so the app role must not have it.
-@each_table
+# Design "Grants": TRUNCATE ignores RLS, so the app role must not have it. rate_counters has no
+# tenant, but a TRUNCATE there would reset every limit (spec 04, AC1).
+@pytest.mark.parametrize("table", (*TENANT_TABLES, "rate_counters"))
 def test_app_role_cannot_truncate(
     app_conn: psycopg.Connection, two_tenants_with_job_bait: TwoTenants, table: str
 ) -> None:

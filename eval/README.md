@@ -1,13 +1,38 @@
 # eval/
 
-Evaluation harness (ADR-0020, `docs/03-eval-plan.md`). Empty until M3, which adds the first
-golden retrieval set.
+Evaluation harness (ADR-0020, `docs/03-eval-plan.md`). M3 adds the golden retrieval set and two
+suites. Results are written to `docs/eval/results/` (history in `docs/eval/README.md`).
 
-Planned layout:
+Layout:
 
-- `datasets/`: committed, versioned test sets (retrieval with known sources, action scenarios, attacks)
-- `metrics/`: metric implementations
-- `run.py`: entrypoint, `venv/Scripts/python eval/run.py`
-- `cache/`: run outputs (gitignored)
+- `datasets/retrieval.jsonl`: the golden questions (answerable ones with a seed document key and
+  a gold snippet, unanswerable near-misses and questions about the other tenant)
+- `dataset.py`: loads and checks the datasets
+- `metrics.py`: recall@k, MRR, snippet overlap, abstention scores, threshold sweeps (pure functions)
+- `deterministic.py`: the no-LLM suite (retrieval and abstention)
+- `results.py`: the result JSON and the Markdown table
+- `run.py`: the command line
+
+## Commands
+
+Run from the repo root in Git Bash.
+
+```bash
+# Deterministic suite: no LLM, runs in CI. Needs TEST_DATABASE_URL, TEST_APP_DATABASE_URL and
+# the models (bash scripts/download_models.sh).
+venv/Scripts/python -m eval.run --suite deterministic
+venv/Scripts/python -m eval.run --suite deterministic --output-dir /tmp/eval --summary summary.md
+```
+
+**The deterministic suite resets the test database** (`alembic downgrade base`, then
+`upgrade head`, then the seeder and the ingestion worker). Never run it at the same time as
+pytest, which uses the same database. It never touches the dev database: it refuses to start
+without the test URLs.
+
+Exit codes: 0 success; 1 a crash or a cross-tenant leak (any retrieved chunk that isn't
+Veloura's); 2 the run refused to start (missing database URL or models; `--suite llm` in CI).
+
+Every number is printed with its `n`: the golden set is small, so a difference of one question
+moves a rate by several points.
 
 Eval-only dependencies go in the `eval` dependency group: `uv add --group eval <pkg>`.
