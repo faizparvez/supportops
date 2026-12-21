@@ -64,6 +64,22 @@ def test_blank_chunks_are_dropped() -> None:
     assert all(c.text.strip() for c in chunks)
 
 
+@pytest.mark.parametrize(
+    "data",
+    [
+        pytest.param(b"   \n\n", id="whitespace"),
+        pytest.param(b"\n", id="newline"),
+        pytest.param(b"\x00 \t\x00", id="nul-and-space"),
+    ],
+)
+def test_markdown_with_no_text_is_a_document_error(data: bytes) -> None:
+    # R24: no text after extraction is NO_TEXT for Markdown too, never "indexed" with 0 chunks.
+    with pytest.raises(DocumentError) as raised:
+        split_document("md", data, LIMITS)
+
+    assert raised.value.message == errors.NO_TEXT
+
+
 def test_pdf_chunks_carry_their_one_based_page() -> None:
     chunks = split_document("pdf", two_page_pdf(), LIMITS)
 

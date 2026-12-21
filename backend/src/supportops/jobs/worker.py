@@ -63,7 +63,7 @@ class ClaimedJob:
     document_id: UUID
     attempts: int
     max_attempts: int
-    source_type: str
+    source_type: SourceType | None  # None, like content, when the document row is gone
     content: bytes | None
 
 
@@ -207,7 +207,8 @@ class Worker:
                     document_id=job.document_id,
                     attempts=job.attempts,
                     max_attempts=job.max_attempts,
-                    source_type=document.source_type if document else "md",
+                    # The column is a plain str, but its CHECK allows only 'md' and 'pdf'.
+                    source_type=cast("SourceType", document.source_type) if document else None,
                     content=document.content if document else None,
                 )
         return None
@@ -223,15 +224,13 @@ class Worker:
 
         Parsing and embedding run in a thread, so in lifespan mode the API keeps serving.
         """
-        if job.content is None:
+        if job.content is None or job.source_type is None:
             raise DocumentError(errors.CONTENT_MISSING)
         embedder = await self._get_embedder()
         # Checked before any parsing or embedding work is spent (R29).
         if embedder.model_id != self.index_model_id:
             raise DocumentError(errors.MODEL_MISMATCH)
-        drafts = await asyncio.to_thread(
-            split_document, cast("SourceType", job.source_type), job.content, self._limits
-        )
+        drafts = await asyncio.to_thread(split_document, job.source_type, job.content, self._limits)
         vectors = await asyncio.to_thread(embedder.embed, [draft.text for draft in drafts])
         if len(vectors) != len(drafts) or any(len(v) != EMBEDDING_DIMENSION for v in vectors):
             raise DocumentError(errors.MODEL_MISMATCH)

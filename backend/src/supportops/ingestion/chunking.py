@@ -74,6 +74,9 @@ def split_document(source_type: SourceType, data: bytes, limits: SplitSettings) 
         pieces = _pdf_pieces(data, limits)
 
     kept = [(text, metadata) for text, metadata in pieces if text.strip()]
+    # Any source type with nothing left to index is a document error, not an empty "indexed" (R24).
+    if not kept:
+        raise DocumentError(errors.NO_TEXT)
     # Checked here, before any embedding work is spent on the document (R27).
     if len(kept) > limits.max_chunks:
         raise DocumentError(errors.TOO_LARGE)

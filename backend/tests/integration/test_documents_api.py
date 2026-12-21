@@ -16,6 +16,7 @@ from pydantic import SecretStr
 from support.api import api_client, csrf_headers, insert_admin, session_token, use_session
 from support.settings import make_settings
 from support.tenants import TwoTenants, count_rows, insert_document, set_tenant
+from supportops.api.documents import MULTIPART_OVERHEAD_BYTES
 from supportops.config import Settings
 from supportops.seed.data import PLANLOOM, VELOURA
 
@@ -220,6 +221,28 @@ async def test_bad_files_are_refused_and_write_nothing(
         response = await upload(client, filename, data)
 
     assert response.status_code == expected
+    assert count_rows(owner_conn) == before
+
+
+# AC7, R9: a body past the router's limit is stopped before the route reads it, so the 413
+# comes from FastAPI's body limit, not the route's own "File too large" check.
+async def test_a_body_past_the_router_limit_never_reaches_the_route(
+    small_cap_app: FastAPI,
+    owner_conn: psycopg.Connection,
+    two_tenants: TwoTenants,
+    upload_admin: UUID,
+) -> None:
+    settings = small_cap_app.state.settings
+    before = count_rows(owner_conn)
+    async with api_client(small_cap_app) as client:
+        token = session_token(
+            settings, role="admin", tenant_id=two_tenants.a.id, user_id=upload_admin
+        )
+        use_session(client, token)
+        response = await upload(client, "big.md", b"#" * (SMALL_CAP + MULTIPART_OVERHEAD_BYTES))
+
+    assert response.status_code == 413
+    assert "File too large" not in response.text, "the route read the body"
     assert count_rows(owner_conn) == before
 
 

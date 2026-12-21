@@ -1,1 +1,1 @@
-- [Review patterns](project_review_patterns.md) — recurring SupportOps review issues (startup guards, ADR drift incl. stale comments, per-tenant loops, stale validation) and M1 conventions
+- [Review patterns](project_review_patterns.md) — recurring SupportOps review issues (startup guards, ADR drift, per-tenant loops, empty inputs, untested outer limits) and M1/M2 conventions
