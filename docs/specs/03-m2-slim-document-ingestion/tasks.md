@@ -82,6 +82,6 @@
 ## Phase 4: finish
 
 - [ ] **T33** Run `/validate 03-m2-slim-document-ingestion` → every acceptance criterion has evidence
-- [ ] **T34** Run `/test-feature 03-m2-slim-document-ingestion` → all acceptance tests pass
+- [x] **T34** Run `/test-feature 03-m2-slim-document-ingestion` → all acceptance tests pass
 - [ ] **T35** Run `/code-review-feature 03-m2-slim-document-ingestion` → verdict is not CHANGES REQUESTED
 - [ ] **T36** Run `/learn` (learning kit) → note written

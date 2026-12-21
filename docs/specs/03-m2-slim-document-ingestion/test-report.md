@@ -12,7 +12,7 @@ Commands:
 | Rerun of the 21 flaky failures/errors | 20 | 20 | 0 | 0 | 0 |
 | Frontend (vitest) | 54 | 54 | 0 | 0 | 0 |
 
-Status: FAILURES (3 genuine, all in the new acceptance test)
+Status (first run): FAILURES (3 genuine, all in the new acceptance test). Fixed: see "After the fix" below.
 
 ### Failures
 
@@ -32,4 +32,10 @@ Status: FAILURES (3 genuine, all in the new acceptance test)
 - 27 skips: most are "CI only: TEST_SUPERUSER_DATABASE_URL not set" (RLS and isolation checks in test_repository_isolation, test_cleanup and test_m1_acceptance, which need a superuser URL). They run only in CI, so those isolation checks were not exercised locally. Two are M0b T25 pending.
 - Only 6 acceptance tests were written for M2. The spec's ACs (e.g. AC11 chunk cap and NUL handling) are covered by the test_worker_pipeline tests, which passed on rerun.
 
-Verdict: needs fixes (the acceptance test bug above; no code bugs found)
+### After the fix
+
+- Fix: the three bad-PDF cases now assert that `item["error"]` equals the fixed message for that case and that the item has no `last_error` key. The substring check against `jobs.last_error` stays only in the AC13 retry test, where `last_error` is `Type: message` and differs from the fixed text. The constant `SECRET_DETAIL` was renamed to `INTERNAL_DETAIL` because ruff's S105 flags any name containing "secret".
+- Local: `timeout 600 venv/Scripts/python -m pytest backend/tests/integration/test_m2_acceptance.py -q` → `6 passed in 108.29s`.
+- CI: run [50801560406](https://github.com/faizparvez/supportops/actions/runs/50801560406) on `502326b`. Backend, Frontend and Image passed. Deploy was skipped, by design (it runs only on `main`). Backend: `704 passed, 2 skipped in 43.18s` (698 from run 50763166457 plus the 6 new tests), `test_m2_acceptance.py ......`, `test_real_model.py .`, `Cross-tenant leaks: 0 in 112 probes (PASS)`. The 2 skips are M0b's T25 rows.
+
+Verdict: PASS. All tests pass in CI, with no code bugs, no missing features and no open test bugs. The local suite still sees network failures against Neon (see Warnings).
