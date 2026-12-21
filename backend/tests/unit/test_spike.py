@@ -18,7 +18,17 @@ from supportops.main import create_app
 from supportops.spike import runner, steps
 
 FAKE_DB_URL = "postgresql+psycopg://user:pw@db.example/app"
-HEAVY_MODULES = ("fastembed", "spacy", "presidio_analyzer", "langgraph")
+# R31 (spec 03): the ingestion libraries load only inside the worker's functions.
+HEAVY_MODULES = (
+    "fastembed",
+    "onnxruntime",
+    "pypdf",
+    "langchain_text_splitters",
+    "langchain_core",
+    "spacy",
+    "presidio_analyzer",
+    "langgraph",
+)
 
 
 @pytest.fixture
