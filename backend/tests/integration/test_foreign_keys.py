@@ -6,51 +6,106 @@ import psycopg
 import pytest
 from psycopg import errors
 
-from support.tenants import TwoTenants, insert_item, insert_order, set_tenant
+from support.tenants import (
+    TwoTenants,
+    insert_chunk,
+    insert_item,
+    insert_job,
+    insert_order,
+    set_tenant,
+)
 
 pytestmark = pytest.mark.integration
 
 
 # AC6 (the row itself is a valid tenant A row, so only the foreign key can refuse it)
 def test_order_for_another_tenants_customer_is_refused(
-    owner_conn: psycopg.Connection, two_tenants: TwoTenants
+    owner_conn: psycopg.Connection, two_tenants_with_job_bait: TwoTenants
 ) -> None:
     with pytest.raises(errors.ForeignKeyViolation), owner_conn.transaction():
-        set_tenant(owner_conn, two_tenants.a.id)
+        set_tenant(owner_conn, two_tenants_with_job_bait.a.id)
         insert_order(
             owner_conn,
             order_id=uuid4(),
-            tenant_id=two_tenants.a.id,
-            customer_id=two_tenants.b1.id,
+            tenant_id=two_tenants_with_job_bait.a.id,
+            customer_id=two_tenants_with_job_bait.b1.id,
             number="VO-99999",
-            placed_at=two_tenants.now,
+            placed_at=two_tenants_with_job_bait.now,
         )
 
 
 # AC6
 def test_item_for_another_tenants_order_is_refused(
-    owner_conn: psycopg.Connection, two_tenants: TwoTenants
+    owner_conn: psycopg.Connection, two_tenants_with_job_bait: TwoTenants
 ) -> None:
     with pytest.raises(errors.ForeignKeyViolation), owner_conn.transaction():
-        set_tenant(owner_conn, two_tenants.a.id)
+        set_tenant(owner_conn, two_tenants_with_job_bait.a.id)
         insert_item(
             owner_conn,
             item_id=uuid4(),
-            tenant_id=two_tenants.a.id,
-            order_id=two_tenants.b1.orders[0].id,
+            tenant_id=two_tenants_with_job_bait.a.id,
+            order_id=two_tenants_with_job_bait.b1.orders[0].id,
         )
 
 
 # R5 (the cascade runs even though RLS is forced)
 def test_deleting_a_user_deletes_their_orders_and_items(
-    app_conn: psycopg.Connection, two_tenants: TwoTenants
+    app_conn: psycopg.Connection, two_tenants_with_job_bait: TwoTenants
 ) -> None:
     with app_conn.transaction():
-        set_tenant(app_conn, two_tenants.a.id)
-        app_conn.execute("DELETE FROM users WHERE id = %s", (two_tenants.a1.id,))
+        set_tenant(app_conn, two_tenants_with_job_bait.a.id)
+        app_conn.execute("DELETE FROM users WHERE id = %s", (two_tenants_with_job_bait.a1.id,))
         orders = {row[0] for row in app_conn.execute("SELECT id FROM orders")}
         items = {row[0] for row in app_conn.execute("SELECT id FROM order_items")}
 
-    kept = (*two_tenants.a2.orders, *two_tenants.a.expired_demo.orders)
+    kept = (*two_tenants_with_job_bait.a2.orders, *two_tenants_with_job_bait.a.expired_demo.orders)
     assert orders == {order.id for order in kept}
     assert items == {order.item_id for order in kept}
+
+
+# Spec 03, AC4 (a valid tenant A chunk, except that its document is tenant B's)
+def test_chunk_for_another_tenants_document_is_refused(
+    owner_conn: psycopg.Connection, two_tenants_with_job_bait: TwoTenants
+) -> None:
+    world = two_tenants_with_job_bait
+    with pytest.raises(errors.ForeignKeyViolation), owner_conn.transaction():
+        set_tenant(owner_conn, world.a.id)
+        insert_chunk(
+            owner_conn,
+            chunk_id=uuid4(),
+            tenant_id=world.a.id,
+            document_id=world.b.indexed_document.id,
+            ordinal=5,
+        )
+
+
+# Spec 03, AC4
+def test_job_for_another_tenants_document_is_refused(
+    owner_conn: psycopg.Connection, two_tenants_with_job_bait: TwoTenants
+) -> None:
+    world = two_tenants_with_job_bait
+    with pytest.raises(errors.ForeignKeyViolation), owner_conn.transaction():
+        set_tenant(owner_conn, world.a.id)
+        insert_job(
+            owner_conn,
+            job_id=uuid4(),
+            tenant_id=world.a.id,
+            document_id=world.b.indexed_document.id,
+            status="done",
+        )
+
+
+# Spec 03, AC4 (R3: the cascade runs even though RLS is forced)
+def test_deleting_a_document_deletes_its_chunks_and_jobs(
+    app_conn: psycopg.Connection, two_tenants_with_job_bait: TwoTenants
+) -> None:
+    a = two_tenants_with_job_bait.a
+    assert a.bait is not None
+    with app_conn.transaction():
+        set_tenant(app_conn, a.id)
+        app_conn.execute("DELETE FROM documents WHERE id = %s", (a.indexed_document.id,))
+        chunks = {row[0] for row in app_conn.execute("SELECT id FROM chunks")}
+        jobs = {row[0] for row in app_conn.execute("SELECT id FROM jobs")}
+
+    assert chunks == set()
+    assert jobs == {a.bait.queued.job_id, a.bait.expired.job_id}

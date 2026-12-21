@@ -71,6 +71,22 @@ class Settings(BaseSettings):
     # Checked by the seeder, not at API startup: the API never needs it.
     seed_admin_password: SecretStr | None = None
 
+    # M2 ingestion (spec 03). Largest accepted upload, in bytes.
+    max_upload_bytes: int = Field(default=2 * 1024 * 1024, ge=1)
+    # None = resolved by resolve_worker_defaults() from APP_ENV, like cors_origins.
+    worker_in_process: bool | None = None
+    worker_poll_seconds: int | None = Field(default=None, ge=1)
+    # No heartbeat (R20): the lease must outlast the largest allowed document.
+    job_lease_seconds: int = Field(default=300, ge=30)
+    job_max_attempts: int = Field(default=3, ge=1)
+    # Retry n waits base * 2**(n-1) seconds; tests use 0 so retries run at once.
+    job_backoff_base_seconds: int = Field(default=30, ge=0)
+    max_pdf_pages: int = Field(default=200, ge=1)
+    max_chunks_per_document: int = Field(default=500, ge=1)
+    # Characters, not tokens: at 3+ characters per token, 1500 stays under bge-small's 512.
+    chunk_size_chars: int = Field(default=1000, ge=200, le=1500)
+    chunk_overlap_chars: int = Field(default=150, ge=0)
+
     @field_validator(
         "database_url",
         "app_database_url",
@@ -80,11 +96,13 @@ class Settings(BaseSettings):
         "jwt_secret",
         "ip_hash_secret",
         "seed_admin_password",
+        "worker_in_process",
+        "worker_poll_seconds",
         mode="before",
     )
     @classmethod
     def empty_is_none(cls, value: object) -> object:
-        """`DATABASE_URL=` (blank, as in .env.example) means "not configured", not an empty URL."""
+        """A blank value (as in .env.example) means "not configured", not an empty value."""
         return None if value == "" else value
 
     @model_validator(mode="after")
@@ -100,6 +118,27 @@ class Settings(BaseSettings):
             if local:
                 msg = f"CORS_ORIGINS has local origins {local}, only allowed in development"
                 raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
+    def resolve_worker_defaults(self) -> "Settings":
+        """Pick worker defaults from APP_ENV when they aren't set (R13, R23).
+
+        Outside development the worker runs in the API and polls rarely, so a forgotten env
+        var on a host can't keep Neon awake by polling every 5 seconds.
+        """
+        development = self.app_env == "development"
+        if self.worker_in_process is None:
+            self.worker_in_process = not development
+        if self.worker_poll_seconds is None:
+            self.worker_poll_seconds = 5 if development else 600
+        return self
+
+    @model_validator(mode="after")
+    def overlap_below_chunk_size(self) -> "Settings":
+        """An overlap as large as the chunk would make the splitter loop on the same text."""
+        if self.chunk_overlap_chars >= self.chunk_size_chars:
+            raise ValueError("CHUNK_OVERLAP_CHARS must be smaller than CHUNK_SIZE_CHARS")
         return self
 
     @model_validator(mode="after")

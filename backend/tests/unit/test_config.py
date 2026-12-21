@@ -23,12 +23,24 @@ M1_VARS = (
     "CLEANUP_INTERVAL_MINUTES",
     "SEED_ADMIN_PASSWORD",
 )
+M2_VARS = (
+    "MAX_UPLOAD_BYTES",
+    "WORKER_IN_PROCESS",
+    "WORKER_POLL_SECONDS",
+    "JOB_LEASE_SECONDS",
+    "JOB_MAX_ATTEMPTS",
+    "JOB_BACKOFF_BASE_SECONDS",
+    "MAX_PDF_PAGES",
+    "MAX_CHUNKS_PER_DOCUMENT",
+    "CHUNK_SIZE_CHARS",
+    "CHUNK_OVERLAP_CHARS",
+)
 SECRETS = {"jwt_secret": TEST_JWT_SECRET, "ip_hash_secret": TEST_IP_HASH_SECRET}
 
 
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in (*SPIKE_VARS, *M1_VARS, "GIT_SHA"):
+    for name in (*SPIKE_VARS, *M1_VARS, *M2_VARS, "GIT_SHA"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -240,3 +252,111 @@ def test_database_urls_are_hidden_from_reprs(field: str) -> None:
     assert getattr(settings, field).get_secret_value() == url
     assert "pw-canary" not in repr(settings)
     assert "pw-canary" not in str(settings)
+
+
+# ---------- M2 settings (spec 03: R9, R13, R19, R20, R22, R23, R26, R27, R38) ----------
+
+
+def test_m2_settings_defaults() -> None:
+    settings = bare_settings()
+
+    assert settings.max_upload_bytes == 2 * 1024 * 1024
+    assert settings.job_lease_seconds == 300
+    assert settings.job_max_attempts == 3
+    assert settings.job_backoff_base_seconds == 30
+    assert settings.max_pdf_pages == 200
+    assert settings.max_chunks_per_document == 500
+    assert settings.chunk_size_chars == 1000
+    assert settings.chunk_overlap_chars == 150
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("max_upload_bytes", 0),
+        ("worker_poll_seconds", 0),
+        ("job_lease_seconds", 29),
+        ("job_max_attempts", 0),
+        ("job_backoff_base_seconds", -1),
+        ("max_pdf_pages", 0),
+        ("max_chunks_per_document", 0),
+        ("chunk_size_chars", 199),
+        ("chunk_size_chars", 1501),  # above this a chunk could pass bge-small's 512 tokens
+        ("chunk_overlap_chars", -1),
+    ],
+)
+def test_m2_settings_reject_values_out_of_bounds(field: str, value: int) -> None:
+    with pytest.raises(ValidationError, match=field):
+        bare_settings(**{field: value})
+
+
+@pytest.mark.parametrize(("size", "overlap"), [(1000, 1000), (500, 600)])
+def test_chunk_overlap_must_be_smaller_than_chunk_size(size: int, overlap: int) -> None:
+    with pytest.raises(ValidationError, match="CHUNK_OVERLAP_CHARS"):
+        bare_settings(chunk_size_chars=size, chunk_overlap_chars=overlap)
+
+
+def test_chunk_bounds_are_accepted() -> None:
+    settings = bare_settings(chunk_size_chars=200, chunk_overlap_chars=199)
+
+    assert (settings.chunk_size_chars, settings.chunk_overlap_chars) == (200, 199)
+
+
+def test_worker_defaults_in_development() -> None:
+    settings = bare_settings(app_env="development")
+
+    assert settings.worker_in_process is False
+    assert settings.worker_poll_seconds == 5
+
+
+@pytest.mark.parametrize("app_env", ["production", "test"])
+def test_worker_defaults_outside_development(app_env: str) -> None:
+    """R23: a forgotten env var on a host must not poll Neon every 5 s."""
+    settings = bare_settings(app_env=app_env, **SECRETS)
+
+    assert settings.worker_in_process is True
+    assert settings.worker_poll_seconds == 600
+
+
+@pytest.mark.parametrize("app_env", ["development", "production"])
+def test_explicit_worker_settings_win(app_env: str) -> None:
+    flipped = app_env == "development"
+    settings = bare_settings(
+        app_env=app_env, worker_in_process=flipped, worker_poll_seconds=42, **SECRETS
+    )
+
+    assert settings.worker_in_process is flipped
+    assert settings.worker_poll_seconds == 42
+
+
+def test_worker_settings_parse_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("WORKER_IN_PROCESS", "true")
+    monkeypatch.setenv("WORKER_POLL_SECONDS", "7")
+
+    settings = bare_settings()
+
+    assert settings.worker_in_process is True
+    assert settings.worker_poll_seconds == 7
+
+
+def test_blank_worker_settings_mean_not_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    """.env.example leaves both blank, so a copied .env must still start."""
+    monkeypatch.setenv("WORKER_IN_PROCESS", "")
+    monkeypatch.setenv("WORKER_POLL_SECONDS", "")
+
+    settings = bare_settings()
+
+    assert (settings.worker_in_process, settings.worker_poll_seconds) == (False, 5)
+
+
+@pytest.mark.parametrize("name", M2_VARS)
+def test_m2_variable_documented_in_env_example(name: str) -> None:
+    text = (REPO_ROOT / ".env.example").read_text(encoding="utf-8")
+
+    assert f"\n{name}=" in text
+
+
+def test_env_example_recommends_a_long_poll_in_production() -> None:
+    text = (REPO_ROOT / ".env.example").read_text(encoding="utf-8")
+
+    assert "600" in text.split("WORKER_POLL_SECONDS=")[0].rsplit("\n\n", 1)[-1]
