@@ -169,11 +169,17 @@ def turn(
 def messages_of(
     conn: psycopg.Connection, tenant_id: UUID, conversation_id: UUID
 ) -> list[dict[str, Any]]:
-    """A conversation's messages, oldest first, filtered explicitly by tenant."""
-    cursor = conn.execute(
-        "SELECT id, role, content, citations, latency_ms, created_at FROM messages"
-        " WHERE tenant_id = %s AND conversation_id = %s ORDER BY created_at, id",
-        (tenant_id, conversation_id),
-    )
-    names = [column.name for column in cursor.description]
-    return [dict(zip(names, row, strict=True)) for row in cursor]
+    """A conversation's messages, oldest first.
+
+    The tenant is set for the read: on CI the owner is a normal role, so forced RLS hides every
+    row without it (Neon's owner has BYPASSRLS). The explicit filter covers that case too.
+    """
+    with conn.transaction():
+        set_tenant(conn, tenant_id)
+        cursor = conn.execute(
+            "SELECT id, role, content, citations, latency_ms, created_at FROM messages"
+            " WHERE tenant_id = %s AND conversation_id = %s ORDER BY created_at, id",
+            (tenant_id, conversation_id),
+        )
+        names = [column.name for column in cursor.description]
+        return [dict(zip(names, row, strict=True)) for row in cursor]

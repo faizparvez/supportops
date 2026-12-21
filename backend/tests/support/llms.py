@@ -104,7 +104,8 @@ def usage(prompt: int, completion: int) -> UsageMetadata:
 def llm_call_rows(
     conn: Any, tenant_id: Any, *, exclude: frozenset[Any] = frozenset()
 ) -> list[dict[str, Any]]:
-    """The tenant's llm_calls rows, oldest first (filtered explicitly: the owner may bypass RLS)."""
+    """The tenant's llm_calls rows, oldest first, read with the tenant set (CI's owner is
+    subject to forced RLS) and filtered explicitly (Neon's owner bypasses it)."""
     from support.tenants import set_tenant
 
     with conn.transaction():

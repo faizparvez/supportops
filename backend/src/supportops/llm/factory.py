@@ -29,8 +29,9 @@ def build_answer_models(settings: Settings) -> list[tuple[Pool, "BaseChatModel"]
     """One configured chat model per pool, in chain order.
 
     Every model gets `max_retries=0`: a retry would be a request the pool never counted, and the
-    chain's next model is the retry. Keys are passed explicitly because settings read `.env`
-    without exporting it to `os.environ`, where the clients would look.
+    chain's next model is the retry. Keys come from Settings and are passed explicitly: the
+    clients would otherwise look in the process environment, which settings never fill from
+    `.env`.
     """
     from langchain_google_genai import ChatGoogleGenerativeAI
     from langchain_groq import ChatGroq
