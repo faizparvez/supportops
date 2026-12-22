@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
+import { Link } from 'react-router'
 
 import { UnauthorizedError } from '@/api/client'
 import { fetchOrders, type Order } from '@/api/orders'
@@ -14,7 +15,14 @@ const formatMoney = (cents: number, currency: string) =>
 export default function OrdersPage() {
   return (
     <SignedInPage role="customer" title="My orders">
-      {() => <OrderList />}
+      {() => (
+        <>
+          <Link to="/app/chat" className="text-sm underline">
+            Ask a question about returns, delivery or sizing
+          </Link>
+          <OrderList />
+        </>
+      )}
     </SignedInPage>
   )
 }

@@ -127,4 +127,18 @@ describe('LoginPage admin sign-in', () => {
     expect(alert.textContent).not.toMatch(/email|password|company|tenant/i)
     expect(screen.getByRole('button', { name: 'Try as admin' })).toBeInTheDocument()
   })
+
+  it.each([
+    ['900', '15 minutes'],
+    ['45', '1 minute'],
+  ])('says how long to wait after too many attempts (Retry-After %s)', async (seconds, wait) => {
+    stubApi({ 'POST /auth/login': () => apiError(429, { 'Retry-After': seconds }) })
+    renderApp('/app/login')
+
+    fillIn('veloura', 'admin@veloura.example', 'wrong')
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      `Too many sign-in attempts. Try again in ${wait}.`,
+    )
+  })
 })

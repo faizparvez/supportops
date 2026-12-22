@@ -8,15 +8,15 @@
 
 | Concept | What it shows | Milestone | Where it lives *(planned)* | Interview one-liner |
 |---|---|---|---|---|
-| RAG | Answers grounded in the tenant's own documents | M3 | `backend/src/supportops/graph/nodes/rag_answer.py` | "Retrieve, rerank, answer only from fenced context, then verify citations in code." |
-| Hybrid search + RRF | Vectors miss exact terms (order IDs, SKUs); full-text misses paraphrases | M3 | `retrieval/hybrid_search.py` (+ SQL) | "Two top-k lists, fused by reciprocal rank, so neither score scale dominates." |
-| Cross-encoder reranking | Precision on the final 5 | M3 | `retrieval/reranker.py` | "Bi-encoder for recall over everything, cross-encoder for precision over 20." Lift measured on/off. |
+| RAG | Answers grounded in the tenant's own documents | M3 | `backend/src/supportops/chat/handler.py`, `chat/prompt.py` (M4 moves it into `graph/nodes/rag_answer.py`) | "Retrieve, rerank, answer only from fenced context, then verify citations in code." |
+| Hybrid search + RRF | Vectors miss exact terms (order IDs, SKUs); full-text misses paraphrases | M3 | `backend/src/supportops/db/repositories/search.py` (`hybrid_search`), `retrieval/fusion.py` (`rrf_fuse`) | "Two top-k lists, fused by reciprocal rank, so neither score scale dominates." |
+| Cross-encoder reranking | Precision on the final 5 | M3 | `backend/src/supportops/retrieval/reranker.py`, `retrieval/retriever.py` | "Bi-encoder for recall over everything, cross-encoder for precision over 20." Lift measured on/off. |
 | Embeddings + model pinning | CPU ONNX embeddings; index and query must use the same model | M2 | `backend/src/supportops/retrieval/embedder.py` (`INDEX_MODEL_ID`, `Embedder`), `jobs/worker.py` (`prepare`, `complete`), `chunks.embedding_model`, `backend/tests/integration/test_real_model.py` | "The model ID is stored on every chunk, and the worker refuses to mix models in one tenant." |
 | Chunking / ingestion | Header-aware splitting, PDF and Markdown loaders, hostile-file limits | M2 | `backend/src/supportops/ingestion/` (`filetypes.py`, `loaders.py`, `chunking.py`, `errors.py`), `api/documents.py`, `seed/documents/` | "Split on headings first so a chunk is one policy section, and keep the heading path for citations." |
-| Citations + abstention | Honest "I don't know" | M3 | `guardrails/output.py` (citation check), `rag_answer.py` | "If a cited ID isn't in the retrieved set, the answer is replaced, in code." |
-| Streaming | Token-by-token answers with citation and tool events | M3 | `api/chat.py` (SSE), `frontend/src/chat/` | "SSE over POST; the graph's stream modes map to event types." |
-| Provider abstraction + fallback | No vendor lock; survive rate limits | M3 | `llm/get_model.py`, `llm/providers.toml` | "Models are chosen by role in config; Groq falls back to Gemini." |
-| Token budgets / cost control | Free quotas shared by visitors | M3 | `llm/budget.py`, `rate_counters` | "Reserve estimated tokens before each call, reconcile with reported usage after." |
+| Citations + abstention | Honest "I don't know" | M3 | `backend/src/supportops/chat/citations.py` (citation check), `chat/abstain.py` | "If a cited label isn't in the retrieved set, the answer is replaced, in code." |
+| Streaming | Token-by-token answers with citation and tool events | M3 | `backend/src/supportops/api/chat.py` (SSE), `chat/events.py`, `frontend/src/lib/sse.ts`, `frontend/src/pages/ChatPage.tsx` | "SSE over POST; the graph's stream modes map to event types." |
+| Provider abstraction + fallback | No vendor lock; survive rate limits | M3 | `backend/src/supportops/llm/factory.py`, `llm/budgeted.py` | "Models are chosen by role in config; three Groq models fall back in order, then Gemini." |
+| Token budgets / cost control | Free quotas shared by visitors | M3 | `backend/src/supportops/llm/budget.py`, `llm/tracker.py`, `ratelimit/counters.py` (`rate_counters`) | "Reserve estimated tokens before each call, reconcile with reported usage after." |
 
 ## Agents and workflows
 
@@ -44,19 +44,19 @@
 | Prompt-injection defence | Direct and indirect (via documents) | M6 | `guardrails/injection.py`, `ingestion/pipeline.py` (quarantine) | "Detection is a layer; permissions are the wall." |
 | PII masking | Masked logs, traces, transcripts | M6 | `guardrails/pii.py` | "Checkpoints keep raw text for the model; every human-facing or third-party copy is masked." |
 | Output guards | Citation validity, leak scan | M3, M6 | `guardrails/output.py` | "Cheap deterministic checks before any LLM self-check." |
-| Rate limiting | Abuse control that survives restarts | M6 | `guardrails/rate_limit.py` | "One upsert per window in Postgres; 429 with Retry-After." |
+| Rate limiting | Abuse control that survives restarts | M3, M6 | `backend/src/supportops/ratelimit/limits.py` (chat per IP, login per IP and account), `ratelimit/counters.py` | "One upsert per window in Postgres; 429 with Retry-After." |
 
 ## Quality, operations and systems
 
 | Concept | What it shows | Milestone | Where it lives *(planned)* | Interview one-liner |
 |---|---|---|---|---|
-| Eval harness + golden datasets | Measured quality, regressions caught | M3, M8 | `eval/run.py`, `eval/datasets/`, `eval/metrics/` | "Gold labels are doc + evidence snippet, so they survive re-chunking." |
-| Retrieval metrics (recall@k, MRR) | Retrieval measured separately from generation | M3 | `eval/metrics/retrieval.py` | "If retrieval is wrong, no prompt fixes the answer, so I measure it first." |
+| Eval harness + golden datasets | Measured quality, regressions caught | M3, M8 | `eval/run.py`, `eval/datasets/retrieval.jsonl`, `eval/metrics.py`, `eval/llm_suite.py` | "Gold labels are doc + evidence snippet, so they survive re-chunking." |
+| Retrieval metrics (recall@k, MRR) | Retrieval measured separately from generation | M3 | `eval/metrics.py`, `eval/deterministic.py` | "If retrieval is wrong, no prompt fixes the answer, so I measure it first." |
 | Agent evals (trajectory, approvals) | Tool use and HITL correctness | M4–M5, M8 | `eval/metrics/actions.py` | "Approval correctness must be 100% and it's checked from the DB, not the text." |
 | Attack evals | Attack-block rate per category and layer | M6, M8 | `eval/metrics/attacks.py` | "Each attack has a machine-checkable success condition, so no judge is needed." |
 | LLM-as-judge (Ragas) | Faithfulness, answer relevancy | M8 | `eval/ragas_suite.py` | "Judge from a different provider, cached, on demand, because it's quota-heavy." |
 | CI eval gates | Regressions fail the PR | M8 | `.github/workflows/ci.yml`, `eval/thresholds.toml` | "Deterministic metrics gate every PR; judged ones are reported." |
-| Observability / tracing | Debugging the graph | M3, M7 | `observability/langfuse.py` | "Langfuse for developer traces; the dashboard reads our own tables." |
+| Observability / tracing | Debugging the graph | M7 | `observability/langfuse.py` *(planned; moved from M3, ADR-0019 revised)* | "Langfuse for developer traces; the dashboard reads our own tables." |
 | Cost, latency, quality dashboard | Brief flow 6 | M7 | `api/admin_dashboard.py`, `frontend/src/admin/` | "Tokens × price from `llm_calls`; citation-pass and I-don't-know rates from `answer_checks`." |
 | Background jobs (SKIP LOCKED, leases) | Reliable ingestion without Redis | M2 | `backend/src/supportops/jobs/worker.py`, `jobs/__main__.py`, `db/repositories/jobs.py` (`claim_next_job`, `fence_job`), `backend/tests/integration/test_worker_leases.py` | "Claim with SKIP LOCKED, expired leases are re-queued with backoff, and completion is fenced on the worker ID." |
 | CPU model serving + memory budgeting | Fits a free host | M0b | `backend/src/supportops/spike/`, `scripts/measure_rss.sh`, `docs/adr/0023-deployment-render-oracle.md` (measurements) | "I measured RSS with the reranker on and off before choosing the host." |

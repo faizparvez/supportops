@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-11-28
 - **Revised:** 2026-11-28 (verification review: Render's 512 MB marked unconfirmed)
+- **Revised:** 2026-12-22 (M3, spec 04): measured in the deterministic eval (CI-equivalent run, 2026-12-21, `docs/eval/results/2026-12-21-166fcd8.json`): reranking 20 candidates takes **p50 444 ms, p95 636 ms** (n=34) on CPU. The reranker stays on by default (`RERANKER_ENABLED`), and the eval reports recall@5 and MRR with it on and off.
 
 ## Context
 

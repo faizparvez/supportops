@@ -10,6 +10,7 @@ Layout:
 - `dataset.py`: loads and checks the datasets
 - `metrics.py`: recall@k, MRR, snippet overlap, abstention scores, threshold sweeps (pure functions)
 - `deterministic.py`: the no-LLM suite (retrieval and abstention)
+- `llm_suite.py`: the local-only suite that answers with the real model chain
 - `results.py`: the result JSON and the Markdown table
 - `run.py`: the command line
 
@@ -22,6 +23,14 @@ Run from the repo root in Git Bash.
 # the models (bash scripts/download_models.sh).
 venv/Scripts/python -m eval.run --suite deterministic
 venv/Scripts/python -m eval.run --suite deterministic --output-dir /tmp/eval --summary summary.md
+```
+
+```bash
+# LLM suite: real provider calls, local only (refuses when CI is set). Uses the dev database
+# (APP_DATABASE_URL), so it shares the demo's daily model pools. Needs GROQ_API_KEY, the
+# seeded and indexed dev data (python -m supportops.seed, then python -m supportops.jobs --drain).
+venv/Scripts/python -m eval.run --suite llm --ids ret-001,ret-002,una-001
+venv/Scripts/python -m eval.run --suite llm --model gemini-3.5-flash-lite --ids ret-001
 ```
 
 **The deterministic suite resets the test database** (`alembic downgrade base`, then

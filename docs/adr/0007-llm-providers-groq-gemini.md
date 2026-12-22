@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-11-28
 - **Revised:** 2026-11-28 (verification review: added Groq token limits; marked Gemini figures unverified)
+- **Revised:** 2026-12-22 (M3, spec 04): the answer chain is three Groq models in order, `openai/gpt-oss-120b`, `qwen/qwen3.8-27b`, `openai/gpt-oss-20b`, then Gemini 3.5 Flash Lite (`gemini-3.5-flash-lite`, replacing M0b's `gemini-2.5-flash-lite`, which allows only 20 requests a day). Each model has its own daily pool. Groq console limits verified 2026-12-21: 200,000 tokens and 100 requests per model per day (pools keep 80%: 160,000 and 80); Gemini: 500 requests per day (pool 400) and our own 1,000,000-token cap. Measured with `--suite llm` on 2026-12-22: **755.5 tokens per answer call** (n=2, `qwen/qwen3.8-27b`). So each Groq pool is bound by requests, not tokens (160,000 / 755.5 ≈ 211 calls, but 80 requests): **about 80 answered turns per Groq model per day, about 240 across the three, and about 640 with Gemini's 400**. Turns that abstain before the model cost nothing. The plan's ~30-35 turns per model was a token estimate; the sample is small, so M7's dashboard re-measures it from `llm_calls`.
 
 ## Context
 

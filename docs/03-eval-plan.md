@@ -8,6 +8,8 @@
 
 All in `eval/datasets/`, versioned in git as JSONL. Each record has a stable `id` and a `tags` list (e.g. `returns`, `multi-hop`, `exact-term`). Evals run against a **dedicated eval tenant** seeded from fixtures, with a **frozen clock** (`EVAL_NOW=2026-06-15T12:00:00Z`) so dates, refund eligibility and expected outcomes never drift.
 
+**Revised 2026-12-22 (M3, spec 04):** M3 evaluates the seeded Veloura and PM-app documents in a freshly migrated and seeded **test** database (`TEST_DATABASE_URL`), not a dedicated eval tenant. The frozen clock and the eval tenant matter for order and refund scenarios, so they arrive with M4/M5. `retrieval.jsonl` v1 (`retrieval@v1`) holds the answerable questions (seed document key and gold snippet each), unanswerable near-misses, and questions about the other tenant.
+
 | File | Size (target by M8) | First version |
 |---|---|---|
 | `retrieval.jsonl` | ~40 answerable + ~10 unanswerable | M3 (~20 + ~5) |
@@ -103,6 +105,8 @@ Each question gets a predicted label `abstained` (the response is the abstention
 
 In the PR run the answer step uses `GenericFakeChatModel` scripted to cite whatever was retrieved, so this measures the **retrieval threshold + citation check** logic deterministically. The LLM suite measures it with the real model.
 
+**Revised 2026-12-22 (M3, spec 04):** the PR run makes **no** model calls of any kind, not even a fake one. It measures abstention from the retrieval thresholds alone (`ABSTAIN_MIN_RERANK_SCORE`, `ABSTAIN_MIN_COSINE`, chosen by a sweep that keeps false abstention at or under 10%). The citation check is proven by unit tests, and the local-only `--suite llm` measures abstention with the check, citation validity and how often the check fails. M3 reads the abstained flag from the handler's `TurnResult`; `answer_checks` arrives with M7.
+
 ### 2.3 Tool-trajectory match
 
 For each scenario, compare the recorded `tool_calls` (name + key args) with `expected_tools`:
@@ -156,6 +160,15 @@ venv/Scripts/python -m eval.run --suite ragas --ids ret-001,ret-014
 | `ragas` | faithfulness, answer relevancy | Groq answers (cached) + Gemini judge | on demand |
 
 Every run seeds a fresh eval tenant (plus the PM tenant for leak checks) from fixtures, with the frozen clock.
+
+**Revised 2026-12-22 (M3, spec 04):** what M3 built:
+
+| Suite | M3 contents | Database | Models | When |
+|---|---|---|---|---|
+| `deterministic` | recall@5 and MRR with the reranker on and off (and the lift), abstention recall, precision and false rate per scorer at the chosen thresholds, the threshold sweeps, rerank latency p50/p95, leak count (exit 1 above 0) | The **test** database, reset each run: `alembic downgrade base`, `upgrade head`, the seeder, the ingestion worker | Real bge-small and MiniLM-L6 on CPU; no LLM | Every PR (CI), report-only; the table goes to the job summary |
+| `llm` | Abstention with the citation check, citation validity, citation-check failure share, fallback use, mean tokens per answer call | The **dev** database as the app role (it shares the demo's daily pools), with one demo customer that expires after an hour | The real chain from `--model` (default `qwen/qwen3.8-27b`) through the last Groq model; `--model gemini-3.5-flash-lite` runs Gemini alone | Locally on demand; refuses to start when `CI` is set |
+
+Intent accuracy, tool trajectories, approvals, attacks and Ragas come with M4-M8 as planned above.
 
 ## 4. Thresholds
 

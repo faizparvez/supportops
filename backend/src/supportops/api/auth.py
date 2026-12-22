@@ -1,5 +1,6 @@
-"""Sign in, sign out, and who am I (R20, R21, R44, R45)."""
+"""Sign in, sign out, and who am I (R20, R21, R44, R45; sign-in limit: spec 04, R43)."""
 
+import logging
 from datetime import UTC, datetime
 from typing import Annotated
 
@@ -19,13 +20,22 @@ from supportops.auth.dependencies import (
 )
 from supportops.auth.passwords import verify_password
 from supportops.auth.tokens import Role, create_session_token, signing_key
+from supportops.clock import Clock, get_clock
 from supportops.config import Settings
 from supportops.db.engine import require_engine
 from supportops.db.models import Tenant, User
 from supportops.db.repositories.tenants import get_tenant, get_tenant_by_slug
 from supportops.db.repositories.users import get_user, get_user_by_email
 from supportops.db.session import set_tenant, tenant_session, transaction
+from supportops.demo.client_ip import hashed_client_ip
+from supportops.ratelimit.limits import (
+    LimitReached,
+    account_key,
+    give_back_login_attempt,
+    reserve_login_attempt,
+)
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 AppSettings = Annotated[Settings, Depends(get_app_settings)]
@@ -82,9 +92,36 @@ def csrf(request: Request, response: Response, settings: AppSettings) -> CsrfTok
 
 @router.post("/login")
 async def login(
-    body: LoginRequest, response: Response, settings: AppSettings, engine: Engine
+    body: LoginRequest,
+    request: Request,
+    response: Response,
+    settings: AppSettings,
+    engine: Engine,
+    clock: Annotated[Clock, Depends(get_clock)],
 ) -> UserInfo:
-    """Password login. Every failure gives the same answer after the same work (R44)."""
+    """Password login. Every failure gives the same answer after the same work (R44).
+
+    The attempt is counted first, per client IP and per account (R43): an attempt over either
+    limit is refused before the tenant lookup and before Argon2, so a flood costs us nothing.
+    """
+    if settings.ip_hash_secret is None:  # Settings always fills it in (R40)
+        raise RuntimeError("IP_HASH_SECRET is missing")
+    ip_hash = hashed_client_ip(request, settings)
+    account = account_key(body.tenant, body.email, settings.ip_hash_secret.get_secret_value())
+    # The limit's window comes from the clock dependency, so tests can freeze it mid-window;
+    # the session below keeps using the real time for its expiry.
+    now = clock()
+    try:
+        window = await reserve_login_attempt(
+            engine, settings, ip_hash=ip_hash, account=account, now=now
+        )
+    except LimitReached as limit:
+        logger.info("Sign-in limit reached")
+        raise HTTPException(
+            status_code=429,
+            detail="Too many sign-in attempts",
+            headers={"Retry-After": str(limit.retry_after)},
+        ) from None
     user: User | None = None
     async with transaction(engine) as session:
         tenant = await get_tenant_by_slug(session, body.tenant)
@@ -95,6 +132,8 @@ async def login(
     password_ok = await verify_password(body.password, user.password_hash if user else None)
     if tenant is None or user is None or not password_ok:
         raise HTTPException(status_code=401, detail="Invalid credentials")
+    # Only failures stay counted, so the real admin isn't locked out by their own logins.
+    await give_back_login_attempt(engine, ip_hash=ip_hash, account=account, window=window)
     start_session(response, user, settings, datetime.now(UTC))
     return UserInfo.of(tenant, user)
 

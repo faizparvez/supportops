@@ -13,12 +13,13 @@ flowchart LR
         SPA[Vite + React SPA<br/>served by FastAPI, one origin]
     end
     subgraph API["FastAPI container (Oracle VM after M2; nothing hosted yet)"]
-        R[API routers<br/>auth, chat, docs, admin]
+        R[API routers<br/>auth, demo, orders, documents, conversations + chat SSE]
+        CH[Chat handler<br/>linear in M3, graph from M4]
         AUTH[Auth dependency<br/>JWT cookie → Principal]
         GR[Graph runner<br/>sole owner of checkpointer]
         RET[Retrieval<br/>hybrid_search + reranker]
         GUARD[Guardrails<br/>injection, PII, output, rate limits]
-        LLM[llm.get_model role<br/>budget reserve / reconcile]
+        LLM[llm.get_model role<br/>BudgetedModel per slot + with_fallbacks<br/>daily pool reserve / settle]
         W[Job worker<br/>lifespan task, or python -m supportops.jobs]
         EMB[fastembed<br/>bge-small + MiniLM-L6]
     end
@@ -28,12 +29,15 @@ flowchart LR
         CK[(LangGraph checkpoints<br/>outside RLS)]
         JOBS[(jobs, rate_counters, llm_calls)]
     end
-    GROQ[Groq<br/>LLM + Prompt Guard 2]
+    GROQ[Groq<br/>3 answer models + Prompt Guard 2]
     GEM[Gemini Flash-Lite<br/>fallback + eval judge]
     LF[Langfuse Cloud<br/>traces]
 
     SPA -- "HTTPS + SSE" --> R
     R --> AUTH
+    R --> CH
+    CH --> RET
+    CH --> LLM
     R --> GR
     GR --> RET --> VEC
     RET --> EMB
@@ -46,7 +50,7 @@ flowchart LR
     W --> JOBS
     W --> EMB
     W --> VEC
-    LLM -. "dev/eval only until M6" .-> LF
+    LLM -. "from M7: dev/eval, then sampled" .-> LF
 ```
 
 | Component | Responsibility | ADR |
@@ -54,35 +58,38 @@ flowchart LR
 | SPA | Customer chat (SSE via `fetch` + `ReadableStream`), suggested questions, admin dashboard, "waking up" banner | 0003, 0014 |
 | API routers | HTTP surface; every route gets a `Principal` from the auth dependency | 0002, 0012 |
 | Auth | argon2 passwords, HS256 JWT in an httpOnly `SameSite=Lax` cookie, CSRF token bound to the session, role dependencies, one-click demo login | 0012, 0024 |
-| Graph runner | Builds and runs the LangGraph `StateGraph`; the **only** module that touches the checkpointer; takes an `OwnedConversation`, never a raw ID | 0011 |
-| Retrieval | `hybrid_search` (vector top-k + full-text top-k, fused with RRF), optional cross-encoder rerank 20 → 5, wrapped as a LangChain `BaseRetriever` | 0005, 0009, 0010 |
-| Guardrails | Prompt Guard 2 (Groq), Presidio masking, deterministic output checks, Postgres rate limits | 0015–0018 |
-| LLM wrapper | `llm.get_model(role)` for roles `router`, `answer`, `judge`; Groq primary with Gemini fallback; reserves token budget before each call, reconciles after; writes `llm_calls` | 0007, 0008, 0018 |
+| Chat handler (M3) | `chat/handler.py`'s `answer_turn`: history and user message, retrieve, abstain before the LLM, prompt, stream, citation check, save; takes an `OwnedConversation`. The graph replaces it in M4 | 0011, 0014 |
+| Graph runner (M4) | Builds and runs the LangGraph `StateGraph`; the **only** module that touches the checkpointer; takes an `OwnedConversation`, never a raw ID | 0011 |
+| Retrieval | `hybrid_search` (vector top-k + full-text top-k, fused with RRF), optional cross-encoder rerank 20 → 5, wrapped as `ChunkRetriever(BaseRetriever)`, fixed to one tenant when built (`for_principal`) | 0005, 0009, 0010 |
+| Guardrails | Prompt Guard 2 (Groq), Presidio masking, deterministic output checks (M6). Postgres rate limits since M3 (`ratelimit/`: per-IP chat messages, login attempts, model pools) | 0015–0018 |
+| LLM wrapper | `llm.get_model(role)` (M3: `answer`; M4 adds `router`, later `judge`). Each model sits in a `BudgetedModel` that reserves in its own daily pool before calling, releases on a provider error before the first chunk and settles the reported usage after; the slots (three Groq models, then Gemini) are joined by `.with_fallbacks()`. `LlmCallTracker` writes one `llm_calls` row per call | 0007, 0008, 0018 |
 | Job worker | `SKIP LOCKED` claim per tenant, a lease set once at claim (no heartbeat since M2, ADR-0006 revised), lease expiry with backoff, fenced completion; runs ingestion (`jobs/worker.py`). A lifespan task woken by uploads, or `python -m supportops.jobs [--drain]`. Checkpoint pruning joins it later; demo-user cleanup stays a lifespan task in `demo/cleanup.py` | 0006 |
 | Neon Postgres | Everything: relational data, vectors, checkpoints, jobs, counters | 0004, 0013 |
-| Langfuse | Developer traces. The admin dashboard never reads it | 0019 |
+| Langfuse | Developer traces, from M7 (ADR-0019 revised). The admin dashboard never reads it | 0019 |
 
-**Planned repo layout**
+**Repo layout** (as built through M3; `graph/`, `tools/`, `guardrails/`, `policy/` and `observability/` arrive with M4-M7)
 
 ```
 backend/
   src/supportops/
-    api/            # routers: auth, chat, documents, admin, demo
+    api/            # routers: auth, demo, orders, documents, chat (conversations + SSE messages), health, spike
     auth/           # principal, jwt, passwords, csrf
-    db/             # engine, session (SET LOCAL app.tenant_id), models, repositories
-    graph/          # state.py, nodes/, build.py, runner.py (checkpointer lives here only)
-    tools/          # order lookup, list orders, create ticket, request refund, escalate
-    retrieval/      # embedder.py, hybrid_search.sql/.py, reranker.py, retriever.py
+    chat/           # ownership guard, handler (linear turn), prompt, citations, abstain, events, services
+    db/             # engine, session (SET LOCAL app.tenant_id), models, repositories/ (incl. search.py)
+    demo/           # one-click demo login, client IP hashing, cleanup loop
     ingestion/      # loaders, chunking, pipeline
-    guardrails/     # injection.py, pii.py, output.py, rate_limit.py
-    llm/            # get_model, budget, providers config
-    jobs/           # worker, reaper, handlers
-    policy/         # refund_policy.py (pure Python, injectable clock)
-    observability/  # langfuse callback, llm_calls writer
+    jobs/           # worker (SKIP LOCKED, leases, fenced completion), `python -m supportops.jobs`
+    llm/            # pools, budget, tracker, BudgetedModel, factory (get_model, stream_answer)
+    ratelimit/      # counters (one atomic upsert), limits (chat per IP, login per IP and account)
+    retrieval/      # embedder, reranker, fusion (RRF), model cache, ChunkRetriever
+    seed/           # sample tenants, orders, documents, starter questions
+    spike/          # M0b memory spike, kept until M9 at the latest
+    clock.py        # get_clock dependency, frozen in tests
+    # later: graph/ (M4), tools/ (M4-M5), guardrails/ (M6), policy/ (M5), observability/ (M7)
   migrations/       # Alembic
-  tests/            # unit, integration, isolation
-frontend/           # Vite + React + TS
-eval/               # datasets/, run.py, metrics/, cache/
+  tests/            # unit, integration (isolation probes feed the CI leak count), support/
+frontend/           # Vite + React + TS (pages: login, orders, chat, admin)
+eval/               # datasets/, run.py (--suite deterministic | llm), metrics, llm_suite
 docs/
 ```
 
@@ -112,8 +119,8 @@ erDiagram
 | `users` | `id`, `tenant_id`, `email`, `password_hash`, `role` (`admin`\|`customer`), `is_demo`, `can_upload`, `expires_at`, `ip_hash`, `created_at` | `expires_at` and `ip_hash` are set only for ephemeral demo customers (§4.3). `ip_hash` is a keyed hash, never the raw IP. `can_upload` is read on every upload request |
 | `documents` | `id`, `tenant_id`, `title`, `filename`, `source_type` (`pdf`\|`md`), `content bytea` (the upload, kept only until `indexed` or `failed`), `content_sha256`, `size_bytes`, `status` (`queued`\|`processing`\|`indexed`\|`failed`), `error` (fixed messages only), `uploaded_by`, `created_at`, `updated_at`, `indexed_at` | Status mirrors the job state (ADR-0006). M2 slim: no `url` type, `source_uri` or `progress`; URL ingestion is deferred and `progress` arrives with M6's scan |
 | `chunks` | `id`, `tenant_id`, `document_id`, `ordinal`, `text`, `embedding vector(384)`, `embedding_model`, `tsv tsvector` (generated from `text`), `metadata jsonb` (page, heading path), `created_at` | HNSW index on `embedding` (cosine), GIN on `tsv`. The worker refuses to mix `embedding_model` in a tenant. `quarantined` and `guard_score` arrive with M6's migration; quarantined chunks will never be retrieved |
-| `conversations` | `id` (= LangGraph `thread_id`, random UUID), `tenant_id`, `customer_id`, `status` (`active`\|`awaiting_approval`\|`escalated`\|`closed`), `intent_last`, `created_at`, `updated_at` | RLS-covered anchor for the ownership guard |
-| `messages` | `id`, `tenant_id`, `conversation_id`, `role` (`user`\|`assistant`\|`system_event`), `content` (masked from M6), `citations jsonb` (chunk IDs + doc titles), `latency_ms` | The display/audit copy of the chat. The graph's own copy lives in checkpoints (§4.4) |
+| `conversations` | `id` (= LangGraph `thread_id` from M4, random UUID), `tenant_id`, `customer_id`, `status` (`active`\|`awaiting_approval`\|`escalated`\|`closed`), `intent_last`, `created_at`, `updated_at` | RLS-covered anchor for the ownership guard. Built in M3 (migration `0004`): `UNIQUE (tenant_id, id)`, FK `(tenant_id, customer_id) → users ON DELETE CASCADE`, index `(tenant_id, customer_id, created_at)`. A customer may hold `CHAT_MAX_CONVERSATIONS_PER_CUSTOMER` (20); `POST /conversations` locks the customer's `users` row so parallel creates can't pass it |
+| `messages` | `id`, `tenant_id`, `conversation_id`, `role` (`user`\|`assistant`\|`system_event`), `content` (masked from M6), `citations jsonb` (array of `{label, chunk_id, document_id, title}`), `latency_ms`, `created_at` | The display/audit copy of the chat. The graph's own copy lives in checkpoints (§4.4). M3: FK `(tenant_id, conversation_id) → conversations ON DELETE CASCADE`; the user message is saved before retrieval, the assistant message only when the turn completes (the answer, or the abstain text if the citation check failed) |
 | `orders` | `id`, `tenant_id`, `customer_id`, `order_number` (e.g. `VO-10023`), `status` (`processing`\|`shipped`\|`delivered`\|`cancelled`\|`returned`), `placed_at`, `delivered_at`, `total_cents`, `currency` | Seeded with dates relative to seed time (§3.4) |
 | `order_items` | `id`, `tenant_id`, `order_id`, `sku`, `name`, `size`, `qty`, `price_cents`, `final_sale bool` | |
 | `tickets` | `id`, `tenant_id`, `conversation_id`, `customer_id`, `category` (`complaint`\|`hard_case`\|`no_answer`\|`refund_followup`), `summary`, `transcript` (masked from M6), `status` (`open`\|`closed`) | Created by the `create_ticket` / `escalate` tools |
@@ -126,8 +133,8 @@ erDiagram
 | Table | Purpose | ADR |
 |---|---|---|
 | `jobs` | `type` (`ingest_document`), `tenant_id`, `document_id`, `status` (`queued`\|`processing`\|`done`\|`failed`), `attempts`, `max_attempts`, `locked_by`, `lease_expires_at`, `run_after`, `last_error`, `created_at`, `updated_at` | 0006. One active job per document (partial unique index). No `heartbeat_at` (ADR-0006 revised); other job types add a `payload` when they arrive |
-| `rate_counters` | `(scope, key, window_start)` → `count` / `tokens_reserved` / `tokens_used` | 0018 |
-| `llm_calls` | `tenant_id`, `conversation_id`, `role`, `provider`, `model`, `prompt_tokens`, `completion_tokens`, `cost_estimate`, `latency_ms`, `fallback_used` | 0019 |
+| `rate_counters` | PK `(scope, key, window_start)` → `count` / `tokens_reserved` / `tokens_used`, `updated_at`. Scopes in M3: `llm_model_day` (key `provider:model`), `chat_ip_hour`, `chat_ip_day`, `login_ip` (keyed IP hashes), `login_account` (keyed hash of slug and email). Checks keep every number `>= 0`, so a double release fails loudly. No `tenant_id` and no RLS: keys hold no tenant data. One atomic upsert (`ON CONFLICT DO UPDATE ... WHERE` under the limit) does every increment; the demo cleanup prunes windows older than two days | 0018 |
+| `llm_calls` | `tenant_id`, `conversation_id` (`ON DELETE SET NULL` on that column only), `role` (`answer` in M3), `provider`, `model`, `prompt_tokens`, `completion_tokens`, `usage_reported` (false when the provider sent no usage and the estimate was kept), `latency_ms`, `fallback_used`, `status` (`ok`\|`error`\|`refused`), `created_at` | 0019. Forced RLS. One row per answer call, written by `LlmCallTracker`; cost is computed in M7 from tokens × configured price instead of a stored `cost_estimate` |
 | `guard_events` | `tenant_id`, `conversation_id`/`document_id`, `kind` (`injection`\|`pii`\|`output_leak`\|`rate_limit`), `detector`, `score`, `action` (`blocked`\|`flagged`\|`quarantined`) | 0015–0018 |
 | `answer_checks` | `tenant_id`, `message_id`, `citation_check_passed`, `abstained` (said "I don't know") | Feeds the M7 quality tiles |
 | `eval_runs` | `git_sha`, `run_at`, `suite`, `metrics jsonb` | Not tenant-scoped; loaded from `docs/eval/results/*.json` for the dashboard |
@@ -316,26 +323,38 @@ Failure path: a document problem (broken, encrypted or text-less PDF, over a cap
 
 ### Flow 2: Customer asks a policy question
 
+As built in M3: a linear handler (`chat/handler.py`'s `answer_turn`), no graph yet. M4 moves these steps into graph nodes (`classify_intent` → `rag_answer` → `output_guard`); M6 adds the input guard.
+
 ```mermaid
 sequenceDiagram
-    actor C as Customer
-    participant API
-    participant G as Graph runner
-    participant R as Retrieval
-    participant L as LLM (Groq → Gemini)
-    C->>API: POST /chat/{id}/messages (SSE)
-    API->>API: Principal; load_owned_conversation
-    API->>G: run(owned, message)
-    G->>G: input_guard
-    G->>L: classify_intent → question
-    G->>R: hybrid_search (vector + FTS, RRF) → rerank 20→5
-    G->>L: grounded answer with fenced context, cite chunk IDs
-    L-->>C: token events (streamed)
-    G->>G: output_guard: cited IDs ⊆ retrieved?
-    G-->>C: citation events, suggestions, done
+    actor C as Customer (SPA)
+    participant API as POST /chat/{id}/messages
+    participant DB as Postgres (app role)
+    participant H as answer_turn
+    participant R as ChunkRetriever
+    participant L as Chain (BudgetedModel × 4)
+    C->>API: {content}, X-CSRF-Token
+    API->>DB: load_owned_conversation (404), status active (409)
+    API->>DB: count_chat_message (429 + Retry-After)
+    API->>DB: chain_has_room (429 budget_exhausted)
+    API->>API: GROQ_API_KEY set (503)
+    API-->>C: 200 text/event-stream
+    API->>H: answer_turn(owned, content)
+    H->>DB: recent_messages(4), add_message(user)
+    H->>R: retrieve(content): vector top-20 + FTS top-20, RRF, rerank 20 → 5
+    alt no chunks or top score below threshold
+        H->>DB: save abstain text
+        H-->>C: token(abstain text), suggestions(human_offer), done(abstained)
+    else answer
+        H->>L: astream(prompt): reserve in a pool, fall through full or failing models
+        L-->>C: token, token, ... (as they arrive)
+        H->>H: check_citations: every [n] in the turn's labels, at least one
+        H->>DB: save answer (or abstain text), touch conversation
+        H-->>C: citation... or one replace; suggestions; done
+    end
 ```
 
-If retrieval scores are below threshold or the citation check fails, the answer is replaced by "I couldn't find this in Veloura's documents. Would you like me to connect you with a person?" plus a suggestion button that routes to `escalate`.
+If retrieval scores are below the threshold or the citation check fails, the answer is "I couldn't find this in Veloura Outfitters's documents. Would you like me to connect you with a person?" with a "Talk to a person" button that shows the tenant's `support_contact` (no request is sent; M4 rewires it to `escalate`). A client disconnect cancels the turn; the handler's shielded cleanup releases any unsettled reservation, and no assistant message is saved.
 
 ### Flow 3: Customer asks about their order
 
@@ -401,9 +420,9 @@ All reads come from our own tables under RLS, never from Langfuse:
 
 ## 6. Streaming events (SSE)
 
-`token`, `citation`, `tool_call`, `awaiting_approval`, `suggestions`, `error`, `done` (ADR-0014). Driven by `graph.astream(stream_mode=["messages", "updates", "custom"])`. Only `rag_answer`, `order_agent` and `notify_outcome` tokens are streamed; classifier tokens are not.
+`token`, `citation`, `replace`, `tool_call`, `awaiting_approval`, `suggestions`, `error`, `done` (ADR-0014). M3 sends `token`, `citation`, `replace`, `suggestions`, `done` and `error`, in the order tokens → (citations | one `replace`) → `suggestions` → `done`, or a single `error` with a fixed message and no `done`. From M4 the stream is driven by `graph.astream(stream_mode=["messages", "updates", "custom"])`. Only `rag_answer`, `order_agent` and `notify_outcome` tokens are streamed; classifier tokens are not.
 
-**Streaming vs output guard.** Tokens are streamed before `output_guard` runs. The citation check therefore works on citation markers as they arrive, and if the final check fails the client receives an `error`-style replacement event that swaps the answer for the "I don't know" message. This is a known tradeoff (latency vs a brief flash of an unverified answer); buffering the full answer is the fallback if evals show frequent replacements.
+**Streaming vs output guard.** Tokens are streamed before `output_guard` runs. The citation check runs once the answer is complete (revised 2026-12-22, spec 04 Q1): if it fails, the client receives one `replace` event whose text swaps the streamed answer for the "I don't know" message, and only that text is saved. While the stream is open the SPA shows "Checking sources...", and citation chips appear only after `done`. This is a known tradeoff (latency vs a brief flash of an unverified answer); buffering the full answer is the fallback if evals show frequent replacements.
 
 ## 7. Constraint risks
 

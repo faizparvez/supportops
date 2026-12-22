@@ -10,8 +10,10 @@ from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from supportops.api import auth, demo, documents, health, orders, spike
+from supportops.api import auth, chat, demo, documents, health, orders, spike
 from supportops.auth.dependencies import require_csrf
+from supportops.chat.services import ChatServices
+from supportops.clock import Clock, get_clock
 from supportops.config import Settings, get_settings
 from supportops.db.engine import Database, open_database
 from supportops.demo.cleanup import cleanup_loop
@@ -66,9 +68,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 def create_app(
-    settings: Settings | None = None, *, worker_factory: WorkerFactory | None = None
+    settings: Settings | None = None,
+    *,
+    worker_factory: WorkerFactory | None = None,
+    chat_services: ChatServices | None = None,
+    clock: Clock | None = None,
 ) -> FastAPI:
-    """Build the app; tests pass their own Settings and a worker with a fake embedder."""
+    """Build the app. Tests pass their own Settings, a worker with a fake embedder, chat
+    services over fake models, and a frozen clock for limits that reset at a set time."""
     settings = settings or get_settings()
     app = FastAPI(
         title="SupportOps API",
@@ -84,6 +91,11 @@ def create_app(
     app.state.models = ModelCache(settings)
     # Set by the lifespan when the worker runs; the upload route wakes it (R23).
     app.state.worker = None
+    # None means "build the real ones on the first chat request" (api/chat.py).
+    app.state.chat_services = chat_services
+    if clock is not None:
+        frozen = clock
+        app.dependency_overrides[get_clock] = lambda: frozen
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins or [],
@@ -95,6 +107,7 @@ def create_app(
     app.include_router(auth.router)
     app.include_router(demo.router)
     app.include_router(orders.router)
+    app.include_router(chat.router)
     # FastAPI stops reading a larger body and answers 413, before any multipart parsing (R9).
     app.include_router(
         documents.router,

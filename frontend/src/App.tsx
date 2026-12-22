@@ -1,6 +1,7 @@
 import { Navigate, Route, Routes } from 'react-router'
 
 import AdminPage from '@/pages/AdminPage'
+import ChatPage from '@/pages/ChatPage'
 import LoginPage from '@/pages/LoginPage'
 import OrdersPage from '@/pages/OrdersPage'
 
@@ -10,6 +11,7 @@ export default function App() {
     <Routes>
       <Route path="/app/login" element={<LoginPage />} />
       <Route path="/app/orders" element={<OrdersPage />} />
+      <Route path="/app/chat" element={<ChatPage />} />
       <Route path="/app/admin" element={<AdminPage />} />
       <Route path="*" element={<Navigate to="/app/login" replace />} />
     </Routes>

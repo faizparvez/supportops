@@ -86,6 +86,14 @@ describe('OrdersPage', () => {
     expect(delivered.getByText('$86.50')).toBeInTheDocument()
   })
 
+  it('links to the chat', async () => {
+    stubApi(signedIn)
+    renderApp('/app/orders')
+
+    const link = await screen.findByRole('link', { name: /Ask a question/ })
+    expect(link).toHaveAttribute('href', '/app/chat')
+  })
+
   it('says so when there are no orders', async () => {
     stubApi({ ...signedIn, 'GET /orders': () => Response.json([]) })
     renderApp('/app/orders')
