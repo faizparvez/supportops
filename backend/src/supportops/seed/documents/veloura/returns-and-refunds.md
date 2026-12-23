@@ -8,7 +8,7 @@ Only delivered orders can be refunded. An order that is still processing or on i
 
 ## The 30-day window
 
-You can request a refund within 30 days of delivery. The window starts on the delivery date shown on your order, not the date you placed it. After 30 days from delivery, the order is no longer eligible for a refund.
+You can request a refund within 30 days of delivery. To return an item, request a refund within 30 days of delivery. The window starts on the delivery date shown on your order, not the date you placed it. After 30 days from delivery, the order is no longer eligible for a refund.
 
 ## Final-sale items
 

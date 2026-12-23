@@ -32,8 +32,15 @@ def test_only_the_top_chunk_is_compared() -> None:
 
 
 def test_the_abstain_message_is_fixed_text() -> None:
+    assert abstain_message("Planloom") == (
+        "I couldn't find this in Planloom's documents."
+        " Would you like me to connect you with a person?"
+    )
+
+
+def test_a_name_ending_in_s_takes_only_an_apostrophe() -> None:
     assert abstain_message("Veloura Outfitters") == (
-        "I couldn't find this in Veloura Outfitters's documents."
+        "I couldn't find this in Veloura Outfitters' documents."
         " Would you like me to connect you with a person?"
     )
 

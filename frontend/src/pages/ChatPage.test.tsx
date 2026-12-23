@@ -21,7 +21,7 @@ const STARTERS = [
 const STARTED = { id: 'conv-1', starter_questions: STARTERS }
 const SEND = 'POST /chat/conv-1/messages'
 const ABSTAIN =
-  "I couldn't find this in Veloura Outfitters's documents. Would you like me to connect you with a person?"
+  "I couldn't find this in Veloura Outfitters' documents. Would you like me to connect you with a person?"
 
 /** One SSE event as sse-starlette writes it. */
 const event = (name: string, data: object) => `event: ${name}\r\ndata: ${JSON.stringify(data)}\r\n\r\n`

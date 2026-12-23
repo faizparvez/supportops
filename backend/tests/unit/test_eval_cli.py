@@ -72,7 +72,7 @@ def test_a_successful_run_writes_the_result_and_returns_0(
     (written,) = tmp_path.glob("*.json")
     data = json.loads(written.read_text(encoding="utf-8"))
     assert data["suite"] == "deterministic"
-    assert data["dataset_version"] == "retrieval@v1"
+    assert data["dataset_version"] == "retrieval@v2"
     assert data["metrics"]["recall@5 (rerank on)"] == {"value": 0.875, "n": 24}
     assert data["models"]["embedder"] == "BAAI/bge-small-en-v1.5"
     assert data["git_sha"] and data["date"]

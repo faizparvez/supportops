@@ -104,9 +104,9 @@ class Settings(BaseSettings):
     # with embedder BAAI/bge-small-en-v1.5 and reranker Xenova/ms-marco-MiniLM-L-6-v2. Valid only
     # for those models: change a model, rerun the sweep.
     # Scorer `rerank`: MiniLM scores are raw logits (about -11 to +11), not 0-1.
-    abstain_min_rerank_score: float = -4.0984
+    abstain_min_rerank_score: float = -5.131
     # Scorer `cosine`: used when RERANKER_ENABLED is false.
-    abstain_min_cosine: float = Field(default=0.6382, ge=-1, le=1)
+    abstain_min_cosine: float = Field(default=0.6254, ge=-1, le=1)
 
     # ---- M3 LLM chain (R19, R21, R26, R30) ----
     groq_api_key: SecretStr | None = None

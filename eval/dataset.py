@@ -6,7 +6,7 @@ from pathlib import Path
 
 DATASETS_DIR = Path(__file__).resolve().parent / "datasets"
 DEFAULT_RETRIEVAL_PATH = DATASETS_DIR / "retrieval.jsonl"
-DATASET_VERSION = "retrieval@v1"
+DATASET_VERSION = "retrieval@v2"
 REQUIRED_FIELDS = ("id", "question", "answerable", "gold", "reference_answer", "tags")
 
 

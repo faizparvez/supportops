@@ -397,6 +397,7 @@ def abstain_reason(chunks: Sequence[RetrievedChunk], thresholds: Thresholds) -> 
     # else compare top.cosine with min_cosine; below -> "low_score"
 def abstain_message(tenant_name: str) -> str
     # "I couldn't find this in {tenant_name}'s documents. Would you like me to connect you with a person?"
+    # possessive(name): "Planloom's", but "Veloura Outfitters'" for a name ending in s
 def human_offer(tenant_settings: dict) -> HumanOffer   # label "Talk to a person", contact = support_contact
 
 # prompt.py

@@ -120,6 +120,9 @@ venv/Scripts/python -m eval.run --suite deterministic
 # The LLM suite: real provider calls, local only (refuses when CI is set). Uses the dev
 # database, so it shares the demo's daily model pools; seed and drain first.
 venv/Scripts/python -m eval.run --suite llm --ids ret-001,ret-002,una-001
+# Measure the primary model that serves chat (spends its pool; warns with today's usage first).
+# --repeat N reports each question's citation-check failure share.
+venv/Scripts/python -m eval.run --suite llm --model openai/gpt-oss-120b --allow-primary --repeat 5 --ids ret-001
 
 # Live check of every configured answer model (local only, never in CI): one tiny call each.
 venv/Scripts/python scripts/smoke_llm_chain.py

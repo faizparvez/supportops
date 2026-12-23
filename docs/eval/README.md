@@ -5,7 +5,7 @@ Each run of `venv/Scripts/python -m eval.run --suite <name>` writes one JSON fil
 [`docs/03-eval-plan.md`](../03-eval-plan.md); the commands are in [`eval/README.md`](../../eval/README.md).
 
 Every number comes with `n`, the number of questions it was measured on. The golden set is small
-(27 answerable and 7 unanswerable questions in `retrieval@v1`), so one question moves recall by
+(29 answerable and 7 unanswerable questions in `retrieval@v2`), so one question moves recall by
 about 4 points. The vector index (HNSW) is approximate and rebuilt on each run, so the
 reranker-off ranks can move a little between runs of the same commit.
 
@@ -27,5 +27,5 @@ valid only for the scorer and models it was tuned on, which the result file reco
 
 | Scorer | Value | Used when |
 | --- | --- | --- |
-| `rerank` | -4.0984 | `RERANKER_ENABLED=true` |
-| `cosine` | 0.6382 | `RERANKER_ENABLED=false` |
+| `rerank` | -5.131 | `RERANKER_ENABLED=true` |
+| `cosine` | 0.6254 | `RERANKER_ENABLED=false` |

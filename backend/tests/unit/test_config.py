@@ -409,8 +409,8 @@ def test_m3_retrieval_defaults() -> None:
     assert settings.retrieval_top_k == 5
     assert settings.rrf_k == 60
     assert settings.hnsw_ef_search == 100
-    assert settings.abstain_min_rerank_score == -4.0984
-    assert settings.abstain_min_cosine == 0.6382
+    assert settings.abstain_min_rerank_score == -5.131
+    assert settings.abstain_min_cosine == 0.6254
 
 
 # AC25 (R33: the defaults are the thresholds the committed baseline chose, for these models)

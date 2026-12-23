@@ -35,10 +35,15 @@ def abstain_reason(
     return "low_score" if top.cosine < thresholds.min_cosine else None
 
 
+def possessive(name: str) -> str:
+    """ "Planloom's" but "Veloura Outfitters'": a name ending in s takes only an apostrophe."""
+    return f"{name}'" if name.endswith(("s", "S")) else f"{name}'s"
+
+
 def abstain_message(tenant_name: str) -> str:
     """The fixed "not in the documents" answer, with a human offer (R36)."""
     return (
-        f"I couldn't find this in {tenant_name}'s documents."
+        f"I couldn't find this in {possessive(tenant_name)} documents."
         " Would you like me to connect you with a person?"
     )
 

@@ -31,6 +31,10 @@ venv/Scripts/python -m eval.run --suite deterministic --output-dir /tmp/eval --s
 # seeded and indexed dev data (python -m supportops.seed, then python -m supportops.jobs --drain).
 venv/Scripts/python -m eval.run --suite llm --ids ret-001,ret-002,una-001
 venv/Scripts/python -m eval.run --suite llm --model gemini-3.5-flash-lite --ids ret-001
+# The demo's primary model (openai/gpt-oss-120b) only with --allow-primary: it spends the pool
+# that serves real chat, so the run first prints that pool's usage today to stderr.
+# --repeat N runs each question N times and adds a per-question citation-check failure share.
+venv/Scripts/python -m eval.run --suite llm --model openai/gpt-oss-120b --allow-primary --repeat 5 --ids ret-001,ret-003
 ```
 
 **The deterministic suite resets the test database** (`alembic downgrade base`, then
@@ -39,7 +43,8 @@ pytest, which uses the same database. It never touches the dev database: it refu
 without the test URLs.
 
 Exit codes: 0 success; 1 a crash or a cross-tenant leak (any retrieved chunk that isn't
-Veloura's); 2 the run refused to start (missing database URL or models; `--suite llm` in CI).
+Veloura's); 2 the run refused to start (missing database URL or models; `--suite llm` in CI, even with
+`--allow-primary`; `--model openai/gpt-oss-120b` without `--allow-primary`; `--repeat` below 1).
 
 Every number is printed with its `n`: the golden set is small, so a difference of one question
 moves a rate by several points.
