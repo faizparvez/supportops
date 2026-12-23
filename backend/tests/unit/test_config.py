@@ -439,6 +439,9 @@ def test_abstain_defaults_lie_inside_the_committed_baseline_gap() -> None:
         ("cosine", settings.abstain_min_cosine),
     ):
         threshold = latest["thresholds"][scorer]
+        # gap_low: the highest unanswerable top score the threshold can still catch within the
+        # 10% false-abstention limit (for cosine, not the hardest unanswerable question: a
+        # near-miss scores higher). gap_high: the lowest answerable top score above gap_low.
         low, high = threshold["gap_low"], threshold["gap_high"]
         assert low is None or low < default, f"{scorer}: {default} is not above {low}"
         assert default < high, f"{scorer}: {default} is not below {high}"

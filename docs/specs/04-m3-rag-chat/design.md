@@ -516,12 +516,16 @@ class AbstentionScores:
 def abstention_scores(rows: Sequence[tuple[bool, bool]]) -> AbstentionScores   # (answerable, abstained)
 def sweep(top_scores: Sequence[tuple[bool, float | None]]) -> list[SweepRow]
     # one row per distinct observed top score: threshold, abstention recall, false-abstention rate
+def threshold_gap(rows: Sequence[SweepRow], max_false_rate: float = 0.10) -> ThresholdGap
+    # ThresholdGap(low, high, recall, false_rate): best recall with false-abstention rate
+    # <= max_false_rate; high = the lowest threshold reaching it, low = the next lower observed
+    # score, i.e. the highest unanswerable top score still caught within the limit (revised
+    # 2026-12-24, R33)
 def pick_threshold(rows: Sequence[SweepRow], max_false_rate: float = 0.10) -> float
-    # best recall with false-abstention rate <= max_false_rate; the midpoint between the lowest
-    # threshold reaching it and the next lower observed score (revised 2026-12-21, R33)
+    # the midpoint of threshold_gap (revised 2026-12-21, R33)
 ```
 
-Result JSON (eval plan §5 plus the fields R16 and R33 ask for): `git_sha`, `date`, `suite`, `dataset_version: "retrieval@v1"`, `models: {embedder, reranker}`, `metrics: {name: {value, n}}` (recall@5 and MRR with reranker on and off, lift, abstention recall, precision and false rate per scorer, `leak_count`), `thresholds: {rerank: {configured, chosen, scorer, embedder, reranker}, cosine: {...}}`, `sweeps`, `rerank_latency_ms: {p50, p95, n}`.
+Result JSON (eval plan §5 plus the fields R16 and R33 ask for): `git_sha`, `date`, `suite`, `dataset_version: "retrieval@v2"` (v1 until 2026-12-23), `models: {embedder, reranker}`, `metrics: {name: {value, n}}` (recall@5 and MRR with reranker on and off, lift, abstention recall, precision and false rate per scorer, `leak_count`), `thresholds: {rerank: {configured, chosen, gap_low, gap_high, false_rate, scorer, embedder, reranker}, cosine: {...}}` (the gap fields added 2026-12-24), `sweeps`, `rerank_latency_ms: {p50, p95, n}`.
 
 ### SPA (`frontend/src/`)
 

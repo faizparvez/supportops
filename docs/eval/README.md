@@ -27,12 +27,12 @@ customer-phrased questions (ret-028, ret-029).
 
 The abstain thresholds in `config.py` come from the latest deterministic result,
 [2026-12-23-97a1b97](results/2026-12-23-97a1b97.json): the best abstention recall with a
-false-abstention rate of at most 10%, then the midpoint of the gap below the lowest sweep
-threshold that reaches it (spec 04, R33, revised 2026-12-21). The result file records the gap's
-edges (`gap_low` is the hardest unanswerable question's top score, `gap_high` the lowest
-answerable top score above it), and `test_config` checks that each configured value lies strictly
-inside its gap. A threshold is valid only for the scorer and models it was tuned on, which the
-result file records.
+false-abstention rate of at most 10%, then the midpoint of the gap below the lowest sweep threshold
+that reaches it (spec 04, R33, revised 2026-12-21). The result file records the gap's edges
+(`gap_low` is the highest unanswerable top score the threshold can still catch within the 10%
+false-abstention limit, `gap_high` the lowest answerable top score above it), and `test_config`
+checks that each configured value lies strictly inside its gap. A threshold is valid only for the
+scorer and models it was tuned on, which the result file records.
 
 **The thresholds rest on 7 unanswerable questions.** One more near-miss question could move the
 lower edge, so treat the values as a starting point that the golden set supports, not a tuned
@@ -60,3 +60,7 @@ numbers were identical in all three (recall@5 0.966, MRR 0.925), and so was the 
   abstention in `retrieval@v2`. A fix needs query rewriting (turning the customer's story into
   "return window") or document wording that matches how customers ask; a threshold change can't
   fix it.
+- **One near-miss unanswerable question with the reranker off.** Its top cosine is about 0.72
+  (0.7198), higher than 6 of the 29 answerable questions' top cosine: catching it would refuse
+  those 6 (about 21%), over the 10% limit. So cosine abstention recall is 0.857 (6 of 7); with the
+  reranker on, all 7 unanswerable questions abstain.

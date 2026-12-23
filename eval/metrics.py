@@ -177,9 +177,12 @@ def sweep(top_scores: Sequence[tuple[bool, float | None]]) -> list[SweepRow]:
 class ThresholdGap:
     """The scores the abstain threshold must fall between, and what any value inside decides.
 
-    `low` is the hardest unanswerable question's top score (None if no lower score exists);
-    `high` is the lowest answerable top score above it. Abstaining means score < threshold, so
-    every threshold in (low, high] makes the same decisions on the golden set.
+    `low` is the highest unanswerable top score the threshold can still catch within the
+    false-abstention limit (None if no lower score exists). With the reranker that is the
+    hardest unanswerable question; with cosine a near-miss question can score higher and stay
+    uncaught. `high` is the lowest answerable top score above `low`. Abstaining means
+    score < threshold, so every threshold in (low, high] makes the same decisions on the
+    golden set.
     """
 
     low: float | None
