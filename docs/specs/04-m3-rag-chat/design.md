@@ -412,9 +412,14 @@ def build_prompt(chunks: Sequence[RetrievedChunk], history: Sequence[Message], q
 @dataclass(frozen=True)
 class CitationCheck:
     passed: bool; cited: list[Citation]      # Citation(label, chunk_id, document_id, title, excerpt)
+    text: str                                # the answer after normalise_markers: what is saved
+def normalise_markers(text: str) -> str
+    # NFKC (fullwidth ［1］ and [１] become [1]; U+202F becomes a space), then 【n】 and
+    # 【n†L3-L5】 become [n], then a "†…" suffix inside [..] is dropped (revised 2026-12-24)
 def check_citations(answer: str, labels: Mapping[int, RetrievedChunk]) -> CitationCheck
-    # markers: \[(\d+(?:\s*,\s*\d+)*)\]  ("[1]", "[1][3]" and "[1, 3]");
-    # fails if no marker or any label not in `labels`; cited = unique labels in first-seen order
+    # normalises first; markers: "[1]", "[1][3]", "[1, 3]" and ascending ranges "[1-3]" / "[1–3]";
+    # fails if no marker, any label not in `labels`, or a range that doesn't ascend or is longer
+    # than the label map; cited = unique labels in first-seen order
 def excerpt(text: str, limit: int = 200) -> str     # cut at a word boundary, "…" appended
 
 # services.py  (module top imports nothing heavy; factories import inside)
@@ -489,9 +494,10 @@ A turn that abstains before the LLM (`no_chunks`, `low_score`) sends the abstain
 ```bash
 venv/Scripts/python -m eval.run --suite deterministic [--output-dir docs/eval/results] [--summary PATH]
 venv/Scripts/python -m eval.run --suite llm [--ids ret-001,ret-014] [--model qwen/qwen3.8-27b]
+    [--allow-primary] [--repeat N]
 ```
 
-`main(argv: list[str] | None = None) -> int`, run with `asyncio.run(..., loop_factory=selector_loop)`. Model chain (Q2 decided): from `--model` (default the Qwen slot) through the last Groq model only, never Gemini; if those pools are full the run stops with `budget_exhausted`. `--model gemini-3.5-flash-lite` runs Gemini alone. Exit codes: 0 for success; 1 for a crash or a leak count above 0; 2 when the run refuses to start (`CI` set for `llm`, an unknown `--model`, a missing database URL, keys or models). `--summary` appends the Markdown table to that file (CI passes `$GITHUB_STEP_SUMMARY`).
+`main(argv: list[str] | None = None) -> int`, run with `asyncio.run(..., loop_factory=selector_loop)`. Model chain (Q2 decided): from `--model` (default the Qwen slot; the primary `openai/gpt-oss-120b` only with `--allow-primary`, which first prints the primary pool's usage today to stderr) through the last Groq model only, never Gemini; if those pools are full the run stops with `budget_exhausted`. `--model gemini-3.5-flash-lite` runs Gemini alone. Exit codes: 0 for success; 1 for a crash or a leak count above 0; 2 when the run refuses to start (`CI` set for `llm`, even with `--allow-primary`; an unknown `--model`; `--model` naming the primary without `--allow-primary`; `--repeat` below 1; a missing database URL, keys or models). `--repeat N` runs each question N times, one conversation per run, and adds a `citation-check failure share: <id>` row per question. `--summary` appends the Markdown table to that file (CI passes `$GITHUB_STEP_SUMMARY`).
 
 ```python
 # metrics.py (pure)
@@ -649,7 +655,7 @@ Steps:
 | Client disconnects | Nothing | INFO "stream cancelled"; reservation released; `error` row (best effort) |
 | Customer already has 20 conversations | 429 "Too many conversations"; SPA: generic error | INFO (no IDs) |
 | Login over the limit | 429 "Too many sign-in attempts" + `Retry-After`; SPA: "Too many sign-in attempts. Try again in N minutes." | INFO (no IP or email) |
-| Eval: `CI` set for `llm`, unknown `--model`, no database URL, models missing | Exit 2 with a one-line message | stderr |
+| Eval: `CI` set for `llm`, unknown `--model`, the primary without `--allow-primary`, `--repeat` below 1, no database URL, models missing | Exit 2 with a one-line message | stderr |
 | Eval: leak count above 0 | Exit 1; the CI job fails | Table in the job summary |
 
 `error` messages and HTTP details are constants. Exception text goes only to the server log. Logs never contain message text, prompts, IPs, emails or keys (engines keep `hide_parameters=True`).

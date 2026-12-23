@@ -17,6 +17,15 @@ export interface Turn {
   errorMessage: string | null
 }
 
+// gpt-oss-120b's trained citation style, 【1】 or 【1†L3-L5】. The server saves it as [1]
+// (normalise_markers); this shows the same while it streams. Display only: no event changes.
+const LENTICULAR_MARKER = /\u3010(\d+)(?:\u2020[^\u3011]*)?\u3011/g
+
+/** The answer as shown: 【n】-style markers read as [n], like the saved text. */
+function displayMarkers(text: string): string {
+  return text.replace(LENTICULAR_MARKER, '[$1]')
+}
+
 interface Props {
   turn: Turn
   onTalkToPerson: () => void
@@ -35,7 +44,7 @@ export function MessageBubble({ turn, onTalkToPerson, onRetry }: Props) {
         {turn.question}
       </p>
       <div className="flex flex-col gap-2 self-start rounded-lg border px-3 py-2 text-sm">
-        {turn.text && <p className="whitespace-pre-wrap">{turn.text}</p>}
+        {turn.text && <p className="whitespace-pre-wrap">{displayMarkers(turn.text)}</p>}
         {turn.status === 'streaming' && (
           <p role="status" className="text-xs text-muted-foreground">
             Checking sources...

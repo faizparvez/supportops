@@ -8,6 +8,7 @@ expires an hour after the run starts, so the normal demo cleanup removes it.
 """
 
 import statistics
+import sys
 import time
 from collections.abc import Sequence
 from datetime import timedelta
@@ -35,6 +36,7 @@ from supportops.db.repositories.conversations import create_conversation
 from supportops.db.repositories.tenants import get_tenant
 from supportops.db.repositories.users import create_demo_customer
 from supportops.db.session import tenant_session
+from supportops.llm import budget
 from supportops.llm.factory import build_answer_models, build_chain
 from supportops.llm.pools import Pool
 from supportops.retrieval.embedder import INDEX_MODEL_ID
@@ -50,28 +52,49 @@ if TYPE_CHECKING:
 EVAL_IP_HASH = "e" * 64  # not a real visitor: marks the eval's demo customer
 
 
-def allowed_models(settings: Settings) -> list[str]:
+def allowed_models(settings: Settings, *, allow_primary: bool = False) -> list[str]:
     """What `--model` may name: every Groq model after the primary, or Gemini (run alone).
 
-    The primary is the demo's busiest pool, so the eval never spends it (R17).
+    The primary is the demo's busiest pool, so the eval spends it only with `--allow-primary`
+    (R17): that is the model serving traffic, so measuring it sometimes matters.
     """
-    return [*settings.groq_answer_models[1:], settings.gemini_answer_model]
+    groq = settings.groq_answer_models if allow_primary else settings.groq_answer_models[1:]
+    return [*groq, settings.gemini_answer_model]
 
 
-def select_slots(slots: Sequence["Slot"], settings: Settings, model: str | None) -> list["Slot"]:
+def select_slots(
+    slots: Sequence["Slot"], settings: Settings, model: str | None, *, allow_primary: bool = False
+) -> list["Slot"]:
     """The eval's chain: from `model` (default: the second Groq model) to the last Groq model.
 
     Never Gemini as a fallback (Q2 decided): full Groq pools stop the run. Naming Gemini runs
-    Gemini alone.
+    Gemini alone. The primary may start the chain only with `allow_primary`.
     """
     groq = [slot for slot in slots if slot[0].provider == "groq"]
     if model == settings.gemini_answer_model:
         return [slot for slot in slots if slot[0].model == model]
     start = model if model is not None else settings.groq_answer_models[1]
     names = [pool.model for pool, _ in groq]
-    if start not in names[1:]:
-        raise Refused(f"--model must be one of: {', '.join(allowed_models(settings))}")
+    if start not in (names if allow_primary else names[1:]):
+        allowed = allowed_models(settings, allow_primary=allow_primary)
+        raise Refused(f"--model must be one of: {', '.join(allowed)}")
     return groq[names.index(start) :]
+
+
+async def warn_if_primary(engine: AsyncEngine, settings: Settings, slots: Sequence["Slot"]) -> None:
+    """Print, before the first call, how much of the demo's primary pool is already used today,
+    when the chain includes it (only possible with `--allow-primary`)."""
+    primary = settings.groq_answer_models[0]
+    pool = next((pool for pool, _ in slots if pool.model == primary), None)
+    if pool is None:
+        return
+    requests, tokens = await budget.pool_usage(engine, pool, now=utc_now())
+    print(
+        f"WARNING: --allow-primary spends the demo's primary pool {pool.key} "
+        f"({requests} of {pool.daily_request_cap} requests, {tokens} of "
+        f"{pool.daily_token_cap} tokens used today)",
+        file=sys.stderr,
+    )
 
 
 async def count_indexed_chunks(engine: AsyncEngine) -> int:
@@ -96,13 +119,24 @@ def _pick(cases: list[RetrievalCase], ids: str | None) -> list[RetrievalCase]:
     return [known[item] for item in wanted]
 
 
-async def run_llm(settings: Settings, *, ids: str | None, model: str | None) -> EvalResult:
-    """Run the chosen questions through real models and return the metrics."""
+async def run_llm(
+    settings: Settings,
+    *,
+    ids: str | None,
+    model: str | None,
+    allow_primary: bool = False,
+    repeat: int = 1,
+) -> EvalResult:
+    """Run the chosen questions (each `repeat` times) through real models; return the metrics."""
+    if repeat < 1:
+        raise Refused("--repeat must be 1 or more")
     if settings.groq_api_key is None:
         raise Refused("GROQ_API_KEY is not set")
     if settings.app_database_url is None:
         raise Refused("APP_DATABASE_URL is not set (the suite uses the dev database, app role)")
-    slots = select_slots(build_answer_models(settings), settings, model)
+    slots = select_slots(
+        build_answer_models(settings), settings, model, allow_primary=allow_primary
+    )
     cases = _pick(load_retrieval(), ids)
     engine = build_engine(settings.app_database_url.get_secret_value())
     try:
@@ -110,13 +144,19 @@ async def run_llm(settings: Settings, *, ids: str | None, model: str | None) -> 
             raise Refused(
                 "Veloura has no indexed chunks: run the seeder and `supportops.jobs --drain`"
             )
-        return await _run_cases(engine, settings, slots, cases)
+        await warn_if_primary(engine, settings, slots)
+        return await _run_cases(engine, settings, slots, cases, repeat=repeat)
     finally:
         await engine.dispose()
 
 
 async def _run_cases(
-    engine: AsyncEngine, settings: Settings, slots: list["Slot"], cases: list[RetrievalCase]
+    engine: AsyncEngine,
+    settings: Settings,
+    slots: list["Slot"],
+    cases: list[RetrievalCase],
+    *,
+    repeat: int,
 ) -> EvalResult:
     started = utc_now()
     async with tenant_session(engine, VELOURA.id) as session:
@@ -140,7 +180,7 @@ async def _run_cases(
     )
 
     rows: list[tuple[RetrievalCase, TurnResult, ErrorEvent | None]] = []
-    for case in cases:
+    for case in [case for case in cases for _ in range(repeat)]:
         async with tenant_session(engine, VELOURA.id) as session:
             created = await create_conversation(session, VELOURA.id, customer_id=customer.id)
             owned = await load_owned_conversation(session, principal, created.id)
@@ -172,7 +212,7 @@ async def _run_cases(
     calls = await _llm_calls(engine, [r.llm_call_id for _, r, _ in rows if r.llm_call_id])
     return EvalResult(
         suite="llm",
-        metrics=_metrics(rows, calls),
+        metrics=_metrics(rows, calls, per_question=repeat > 1),
         models={
             "chain": ",".join(pool.model for pool in pools),
             "embedder": INDEX_MODEL_ID,
@@ -196,10 +236,16 @@ async def _llm_calls(engine: AsyncEngine, call_ids: list[UUID]) -> list[LlmCall]
 
 
 def _metrics(
-    rows: list[tuple[RetrievalCase, TurnResult, ErrorEvent | None]], calls: list[LlmCall]
+    rows: list[tuple[RetrievalCase, TurnResult, ErrorEvent | None]],
+    calls: list[LlmCall],
+    *,
+    per_question: bool = False,
 ) -> dict[str, Metric]:
     """Abstention (with the citation check counted as abstaining), citation checks among the
-    answers a model wrote, fallback share and mean tokens per call, each with its n."""
+    answers a model wrote, fallback share and mean tokens per call, each with its n.
+
+    With `per_question` (a `--repeat` run) it adds each question's citation-check failure share.
+    """
     finished = [(case, result) for case, result, error in rows if error is None]
     scores = abstention_scores([(case.answerable, result.abstained) for case, result in finished])
     model_turns = [result for _, result in finished if result.llm_call_id is not None]
@@ -226,6 +272,17 @@ def _metrics(
         ),
         "turn errors": Metric(sum(error is not None for _, _, error in rows), len(rows)),
     }
+    if per_question:
+        for case_id in dict.fromkeys(case.id for case, _, _ in rows):
+            turns = [
+                result
+                for case, result, error in rows
+                if case.id == case_id and error is None and result.llm_call_id is not None
+            ]
+            failed = sum(result.reason == "citation_check" for result in turns)
+            metrics[f"citation-check failure share: {case_id}"] = Metric(
+                _share(failed, len(turns)), len(turns)
+            )
     return metrics
 
 

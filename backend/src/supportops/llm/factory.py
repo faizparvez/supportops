@@ -107,9 +107,10 @@ async def stream_answer(
     """Stream only the answer text of one call, and write its one `llm_calls` row.
 
     `chunk.text` keeps text blocks only, so reasoning never reaches the customer. A failure
-    before anything was sent is BudgetExhausted (a `refused` row); any other failure is
-    ProviderError (an `error` row). The `finally` is shielded: on a disconnect, anyio cancels
-    every unshielded await, and the reservation would stay held for the rest of the day.
+    because every slot's pool was full is BudgetExhausted (a `refused` row); any other failure,
+    including a database error while reserving, is ProviderError (an `error` row). The
+    `finally` is shielded: on a disconnect, anyio cancels every unshielded await, and the
+    reservation would stay held for the rest of the day.
     """
     config: RunnableConfig = {"configurable": {"llm_tracker": tracker}}
     try:
@@ -123,7 +124,7 @@ async def stream_answer(
                     if text:
                         yield text
         except Exception as error:
-            if not tracker.sent_any:
+            if tracker.all_pools_full:
                 await _record_quietly(tracker, "refused")
                 raise BudgetExhausted from error
             await _record_quietly(tracker, "error")

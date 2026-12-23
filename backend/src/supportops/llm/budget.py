@@ -87,6 +87,23 @@ async def chain_has_room(
     A cheap read before a turn starts, so a customer gets a clean 429 instead of a stream that
     ends in an error. It doesn't reserve: the chain's own reservations still decide.
     """
+    usage = await _usage_today(engine, pools, now)
+    for pool in pools:
+        count, held = usage.get(pool.key, (0, 0))
+        if count + 1 <= pool.daily_request_cap and held + tokens <= pool.daily_token_cap:
+            return True
+    return False
+
+
+async def pool_usage(engine: AsyncEngine, pool: Pool, *, now: datetime) -> tuple[int, int]:
+    """Today's requests and tokens (reserved + used) in one pool: for the eval's quota warning
+    before it spends the demo's primary pool."""
+    return (await _usage_today(engine, [pool], now)).get(pool.key, (0, 0))
+
+
+async def _usage_today(
+    engine: AsyncEngine, pools: list[Pool], now: datetime
+) -> dict[str, tuple[int, int]]:
     window = window_start(now, DAY)
     async with transaction(engine) as session:
         rows = await session.execute(
@@ -96,12 +113,7 @@ async def chain_has_room(
             ),
             {"scope": SCOPE, "window": window, "keys": [pool.key for pool in pools]},
         )
-        usage = {key: (count, held) for key, count, held in rows}
-    for pool in pools:
-        count, held = usage.get(pool.key, (0, 0))
-        if count + 1 <= pool.daily_request_cap and held + tokens <= pool.daily_token_cap:
-            return True
-    return False
+        return {key: (count, held) for key, count, held in rows}
 
 
 def seconds_until_next_utc_day(now: datetime) -> int:

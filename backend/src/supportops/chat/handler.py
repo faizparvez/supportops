@@ -166,7 +166,7 @@ async def answer_turn(
         check = check_citations(answer, prompt.labels)
         try:
             if check.passed:
-                message_id = await _save_answer(engine, request, answer, check.cited)
+                message_id = await _save_answer(engine, request, check.text, check.cited)
             else:
                 message_id = await _save_answer(
                     engine, request, abstain_message(request.tenant_name), []

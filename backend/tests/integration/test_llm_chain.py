@@ -6,11 +6,13 @@ from datetime import UTC, datetime
 import psycopg
 import pytest
 from langchain_core.messages import HumanMessage
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from support.counters import read_counter
 from support.llms import RateLimitLikeError, ScriptedChatModel, llm_call_rows
 from support.tenants import TwoTenants
+from supportops.llm import budget
 from supportops.llm.budget import reserve
 from supportops.llm.factory import build_chain, stream_answer
 from supportops.llm.pools import Pool
@@ -172,5 +174,28 @@ async def test_every_model_failing_is_a_provider_error(
 
     assert [model.calls for model in m] == [1, 1, 1, 1]
     assert [reserved(owner_conn, pool) for pool in p] == [0, 0, 0, 0]
+    [row] = new_rows(owner_conn, two_tenants)
+    assert row["status"] == "error"
+
+
+async def test_a_database_error_while_reserving_is_a_provider_error_not_a_full_budget(
+    app_engine: AsyncEngine,
+    owner_conn: psycopg.Connection,
+    two_tenants: TwoTenants,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nothing was sent, but no pool was full either: "the AI budget is used up" would be a
+    lie (seen 2026-12-23 when Neon's hostname briefly didn't resolve)."""
+
+    async def unreachable(*args: object, **kwargs: object) -> None:
+        raise OperationalError("SELECT", {}, Exception("failed to resolve host"))
+
+    monkeypatch.setattr(budget, "reserve", unreachable)
+    p, m = pools(), models()
+
+    with pytest.raises(ProviderError):
+        await run(p, m, tracker(app_engine, two_tenants, p))
+
+    assert [model.calls for model in m] == [0, 0, 0, 0]
     [row] = new_rows(owner_conn, two_tenants)
     assert row["status"] == "error"

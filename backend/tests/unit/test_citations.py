@@ -4,7 +4,7 @@
 import pytest
 
 from support.chunks import make_chunk
-from supportops.chat.citations import Citation, check_citations, excerpt
+from supportops.chat.citations import Citation, check_citations, excerpt, normalise_markers
 
 LABELS = {n: make_chunk(n, title=f"Doc {n}", text=f"Passage {n} text.") for n in range(1, 6)}
 
@@ -33,6 +33,51 @@ def test_the_citation_table(answer: str, passed: bool, cited: list[int]) -> None
 
     assert check.passed is passed
     assert [c.label for c in check.cited] == cited
+
+
+@pytest.mark.parametrize(
+    ("answer", "passed", "cited"),
+    [
+        # Forms gpt-oss-120b and other models write instead of [n] (2026-12-23 diagnostic).
+        ("Delivery takes 3 to 5 days【1】.", True, [1]),
+        ("Delivery takes 3 to 5 days【1†L3-L5】.", True, [1]),
+        ("Delivery takes 3 to 5 days\uff3b1\uff3d.", True, [1]),
+        ("Delivery takes 3 to 5 days [\uff11].", True, [1]),
+        ("Delivery takes 3 to 5 days [1-3].", True, [1, 2, 3]),
+        ("Delivery takes 3 to 5 days [1\u20133].", True, [1, 2, 3]),
+        ("Delivery takes 3 to 5 days [1†source].", True, [1]),
+        ("Delivery takes 3 to 5 days [2\u20113].", True, [2, 3]),
+        # The rule itself doesn't loosen: labels must exist, ranges must ascend.
+        ("Delivery takes 3 to 5 days【7】.", False, []),
+        ("Delivery takes 3 to 5 days [1-7].", False, []),
+        ("Delivery takes 3 to 5 days [3-1].", False, []),
+        ("Delivery takes 3 to 5 days [1]. Also [3-1].", False, []),
+        ("Delivery takes 3 to 5 days [2-2].", False, []),
+        ("Delivery takes 3 to 5 days [1-999999999].", False, []),
+        ("Delivery takes 3 to 5 days.", False, []),
+    ],
+)
+def test_tolerated_marker_forms(answer: str, passed: bool, cited: list[int]) -> None:
+    check = check_citations(answer, LABELS)
+
+    assert check.passed is passed
+    assert [c.label for c in check.cited] == cited
+
+
+def test_the_check_returns_the_normalised_text_to_save() -> None:
+    raw = (
+        "Standard delivery takes\u202f3\u202fto\u202f5\u202fbusiness days【1】 and more【2†L1-L4】."
+    )
+
+    check = check_citations(raw, LABELS)
+
+    assert check.text == "Standard delivery takes 3 to 5 business days[1] and more[2]."
+
+
+def test_normalise_markers_leaves_plain_answers_alone() -> None:
+    text = "You have 30 days to return it [1][3], and we refund within 5 days [2, 4]."
+
+    assert normalise_markers(text) == text
 
 
 def test_a_passing_check_maps_labels_to_chunks_and_titles() -> None:

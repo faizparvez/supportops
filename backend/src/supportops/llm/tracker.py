@@ -72,6 +72,10 @@ class LlmCallTracker:
         self.clock = clock
         self.chain = list(chain)
         self.sent_any = False
+        # How many slots refused with PoolFull, and whether anything else failed before a
+        # request was sent (a database error while reserving): see `all_pools_full`.
+        self.pools_full = 0
+        self.failed_otherwise = False
         self.answered: CallOutcome | None = None
         self.recorded = False
         self.call_id: UUID | None = None
@@ -80,15 +84,26 @@ class LlmCallTracker:
 
     async def reserve(self, pool: Pool) -> Reservation:
         """Reserve the call's estimate in `pool`, or raise PoolFull so the chain moves on."""
-        reservation = await budget.reserve(
-            self.engine, pool, tokens=self.estimate_tokens, now=self.clock()
-        )
+        try:
+            reservation = await budget.reserve(
+                self.engine, pool, tokens=self.estimate_tokens, now=self.clock()
+            )
+        except Exception:
+            self.failed_otherwise = True
+            raise
         if reservation is None:
+            self.pools_full += 1
             raise PoolFull(pool.key)
         self._open.append(reservation)
         self.sent_any = True
         self._last_tried = pool
         return reservation
+
+    @property
+    def all_pools_full(self) -> bool:
+        """True only when nothing was sent because every slot tried was full. A database
+        error while reserving is not a full budget, so it must not say so to the customer."""
+        return not self.sent_any and self.pools_full > 0 and not self.failed_otherwise
 
     async def release(self, reservation: Reservation) -> None:
         """Give the reservation's tokens back. Idempotent: a second call does nothing."""

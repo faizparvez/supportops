@@ -48,9 +48,17 @@ async def _llm(args: argparse.Namespace) -> EvalResult:
     # Imported here: it loads the chat stack (LangChain and the provider packages).
     from eval.llm_suite import allowed_models, run_llm
 
-    if args.model is not None and args.model not in allowed_models(settings):
-        raise Refused(f"--model must be one of: {', '.join(allowed_models(settings))}")
-    return await run_llm(settings, ids=args.ids, model=args.model)
+    allowed = allowed_models(settings, allow_primary=args.allow_primary)
+    if args.model is not None and args.model not in allowed:
+        hint = "" if args.allow_primary else " (the primary only with --allow-primary)"
+        raise Refused(f"--model must be one of: {', '.join(allowed)}{hint}")
+    return await run_llm(
+        settings,
+        ids=args.ids,
+        model=args.model,
+        allow_primary=args.allow_primary,
+        repeat=args.repeat,
+    )
 
 
 SUITES: dict[str, Suite] = {"deterministic": _deterministic, "llm": _llm}
@@ -63,6 +71,17 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--summary", type=Path, help="append the Markdown table to this file")
     parser.add_argument("--ids", help="comma-separated question IDs (llm suite)")
     parser.add_argument("--model", help="first model of the chain (llm suite)")
+    parser.add_argument(
+        "--allow-primary",
+        action="store_true",
+        help="let --model name the demo's primary model; spends its daily pool (llm suite)",
+    )
+    parser.add_argument(
+        "--repeat",
+        type=int,
+        default=1,
+        help="run each question N times and report each one's failure share (llm suite)",
+    )
     return parser.parse_args(argv)
 
 

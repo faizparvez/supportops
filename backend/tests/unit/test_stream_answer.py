@@ -14,6 +14,7 @@ class FakeTracker:
     """Stands in for LlmCallTracker: the scripted model isn't budgeted, so nothing is reserved."""
 
     sent_any = True
+    all_pools_full = False
     recorded: str | None = None
 
     async def record(self, status: str) -> None:

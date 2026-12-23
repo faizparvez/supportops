@@ -7,6 +7,7 @@ from typing import Any
 import anyio
 import psycopg
 import pytest
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from support.chat import (
@@ -31,6 +32,7 @@ from supportops.chat.abstain import abstain_message
 from supportops.chat.events import (
     CitationEvent,
     DoneEvent,
+    ErrorEvent,
     ReplaceEvent,
     SuggestionsEvent,
     TokenEvent,
@@ -39,6 +41,7 @@ from supportops.chat.handler import TurnResult, answer_turn
 from supportops.chat.ownership import OwnedConversation
 from supportops.chat.services import ChatServices
 from supportops.config import Settings
+from supportops.llm import budget
 from supportops.retrieval.retriever import ChunkRetriever
 
 pytestmark = pytest.mark.integration
@@ -159,6 +162,33 @@ async def test_a_grounded_answer_is_saved_with_its_citation(
 
 
 # AC23 (the retriever gets exactly the latest message, not the history)
+async def test_a_lenticular_marker_passes_and_the_normalised_text_is_saved(
+    app_engine: AsyncEngine, owner_conn: psycopg.Connection, two_tenants: TwoTenants
+) -> None:
+    """gpt-oss-120b's 【1】 style (2026-12-23 diagnostic): streamed as written, saved as [1]."""
+    add_chat_chunks(owner_conn, two_tenants)
+    settings = chat_settings()
+    services = chat_services(
+        settings,
+        [ScriptedChatModel(pieces=["Returns are accepted\u202fwithin ", "30 days【1】."])],
+    )
+    conversation = await new_conversation(app_engine, two_tenants.a.id, two_tenants.a1)
+
+    events = await collect(app_engine, settings, services, conversation, two_tenants)
+
+    assert [type(e) for e in events] == [
+        TokenEvent,
+        TokenEvent,
+        CitationEvent,
+        SuggestionsEvent,
+        DoneEvent,
+    ]
+    assert events[1].text == "30 days【1】."
+    assert (events[4].abstained, events[4].reason) == (False, None)
+    assistant = messages_of(owner_conn, two_tenants.a.id, conversation.id)[-1]
+    assert assistant["content"] == "Returns are accepted within 30 days[1]."
+
+
 async def test_the_retriever_gets_only_the_latest_message(
     app_engine: AsyncEngine, owner_conn: psycopg.Connection, two_tenants: TwoTenants
 ) -> None:
@@ -282,3 +312,27 @@ async def test_an_anyio_cancel_scope_restores_tokens_and_writes_the_error_row(
         if r["conversation_id"] == conversation.id
     ]
     assert [r["status"] for r in rows] == ["error"]
+
+
+async def test_a_database_error_while_reserving_is_provider_error_not_budget_exhausted(
+    app_engine: AsyncEngine,
+    owner_conn: psycopg.Connection,
+    two_tenants: TwoTenants,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    add_chat_chunks(owner_conn, two_tenants)
+    settings = chat_settings()
+    model = ScriptedChatModel(pieces=[ANSWER])
+    services = chat_services(settings, [model])
+    conversation = await new_conversation(app_engine, two_tenants.a.id, two_tenants.a1)
+
+    async def unreachable(*args: object, **kwargs: object) -> None:
+        raise OperationalError("SELECT", {}, Exception("failed to resolve host"))
+
+    monkeypatch.setattr(budget, "reserve", unreachable)
+
+    events = await collect(app_engine, settings, services, conversation, two_tenants)
+
+    assert [type(e) for e in events] == [ErrorEvent]
+    assert events[0].code == "provider_error"
+    assert model.calls == 0
