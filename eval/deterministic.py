@@ -28,6 +28,7 @@ from eval.metrics import (
     pick_threshold,
     recall_at_k,
     sweep,
+    threshold_gap,
 )
 from eval.results import EvalResult, Metric
 from eval.run import Refused
@@ -147,10 +148,17 @@ async def evaluate(
             }
             for row in rows
         ]
+        gap = threshold_gap(rows)
         chosen[scorer] = {
             "configured": configured,
-            # Rounded: a midpoint needs no more precision, and config.py can then match exactly.
+            # Rounded: a midpoint needs no more precision.
             "chosen": round(pick_threshold(rows), 4),
+            # Any value strictly inside (gap_low, gap_high) makes the same decisions on the
+            # golden set; test_config checks the configured default against these edges, since
+            # the cosine edges move between runs (approximate HNSW).
+            "gap_low": gap.low,
+            "gap_high": gap.high,
+            "false_rate": gap.false_rate,
             "scorer": scorer,
             "embedder": INDEX_MODEL_ID,
             "reranker": RERANK_MODEL_ID,

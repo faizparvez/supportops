@@ -173,14 +173,27 @@ def sweep(top_scores: Sequence[tuple[bool, float | None]]) -> list[SweepRow]:
     return rows
 
 
-def pick_threshold(rows: Sequence[SweepRow], max_false_rate: float = 0.10) -> float:
-    """Choose an abstain threshold from a sweep (R33, revised 2026-12-21).
+@dataclass(frozen=True)
+class ThresholdGap:
+    """The scores the abstain threshold must fall between, and what any value inside decides.
+
+    `low` is the hardest unanswerable question's top score (None if no lower score exists);
+    `high` is the lowest answerable top score above it. Abstaining means score < threshold, so
+    every threshold in (low, high] makes the same decisions on the golden set.
+    """
+
+    low: float | None
+    high: float
+    recall: float
+    false_rate: float
+
+
+def threshold_gap(rows: Sequence[SweepRow], max_false_rate: float = 0.10) -> ThresholdGap:
+    """Find the gap the abstain threshold belongs in (R33, revised 2026-12-21).
 
     1. The best abstention recall whose false-abstention rate is at most `max_false_rate`.
     2. The lowest threshold that reaches it: higher ones only refuse more answerable questions.
-    3. The midpoint between that threshold and the next lower observed score. Every threshold
-       in that gap makes the same decisions on the golden set, and the middle leaves a margin
-       on both sides for questions it hasn't seen.
+    3. The gap from the next lower observed score up to that threshold.
     """
     ordered = sorted(rows, key=lambda row: row.threshold)
     allowed = [row for row in ordered if row.false_rate <= max_false_rate + EPSILON]
@@ -189,6 +202,16 @@ def pick_threshold(rows: Sequence[SweepRow], max_false_rate: float = 0.10) -> fl
     best = max(row.recall for row in allowed)
     first = next(row for row in allowed if row.recall >= best - EPSILON)
     index = ordered.index(first)
-    if index == 0:
-        return first.threshold
-    return (ordered[index - 1].threshold + first.threshold) / 2
+    low = ordered[index - 1].threshold if index > 0 else None
+    return ThresholdGap(
+        low=low, high=first.threshold, recall=first.recall, false_rate=first.false_rate
+    )
+
+
+def pick_threshold(rows: Sequence[SweepRow], max_false_rate: float = 0.10) -> float:
+    """Choose an abstain threshold: the midpoint of `threshold_gap`. Every threshold in the gap
+    makes the same decisions on the golden set, and the middle leaves a margin on both sides
+    for questions it hasn't seen. With no lower score, the gap's upper edge itself.
+    """
+    gap = threshold_gap(rows, max_false_rate)
+    return gap.high if gap.low is None else (gap.low + gap.high) / 2

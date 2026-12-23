@@ -100,7 +100,8 @@ class Settings(BaseSettings):
     # HNSW returns at most ef_search rows, so it must cover retrieval_candidates.
     hnsw_ef_search: int = Field(default=100, ge=1, le=1000)
     # Abstain before the LLM when the top chunk scores below these (R33). Chosen by the
-    # deterministic eval's sweep, docs/eval/results/2026-12-21-166fcd8.json (midpoint rule),
+    # deterministic eval's sweep, docs/eval/results/2026-12-23-97a1b97.json (midpoint rule; any
+    # value inside the gap that file records makes the same decisions on the golden set),
     # with embedder BAAI/bge-small-en-v1.5 and reranker Xenova/ms-marco-MiniLM-L-6-v2. Valid only
     # for those models: change a model, rerun the sweep.
     # Scorer `rerank`: MiniLM scores are raw logits (about -11 to +11), not 0-1.

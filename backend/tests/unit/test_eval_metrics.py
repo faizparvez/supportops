@@ -9,6 +9,7 @@ from eval.dataset import GoldSnippet
 from eval.metrics import (
     AbstentionScores,
     SweepRow,
+    ThresholdGap,
     abstention_scores,
     first_hit_rank,
     is_hit,
@@ -18,6 +19,7 @@ from eval.metrics import (
     recall_at_k,
     span_coverage,
     sweep,
+    threshold_gap,
 )
 
 DOC_A, DOC_B = UUID(int=100), UUID(int=200)
@@ -195,3 +197,24 @@ def test_pick_threshold_refuses_when_no_row_fits() -> None:
         pick_threshold([SweepRow(threshold=1.0, recall=1.0, false_rate=0.5)])
     with pytest.raises(ValueError):
         pick_threshold([])
+
+
+def test_threshold_gap_records_the_edges_the_midpoint_rule_uses() -> None:
+    rows = [
+        SweepRow(threshold=-8.0, recall=0.5, false_rate=0.0),
+        SweepRow(threshold=-6.0, recall=0.8, false_rate=0.0),
+        SweepRow(threshold=-2.0, recall=1.0, false_rate=0.05),
+        SweepRow(threshold=3.0, recall=1.0, false_rate=0.2),
+    ]
+
+    gap = threshold_gap(rows)
+
+    # Hardest unanswerable question scored -6.0; lowest answerable above it scored -2.0.
+    assert gap == ThresholdGap(low=-6.0, high=-2.0, recall=1.0, false_rate=0.05)
+    assert pick_threshold(rows) == (gap.low + gap.high) / 2
+
+
+def test_threshold_gap_has_no_lower_edge_when_the_first_row_already_wins() -> None:
+    gap = threshold_gap([SweepRow(threshold=1.5, recall=0.4, false_rate=0.0)])
+
+    assert (gap.low, gap.high) == (None, 1.5)

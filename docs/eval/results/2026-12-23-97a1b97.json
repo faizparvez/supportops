@@ -1,5 +1,5 @@
 {
-  "git_sha": "c2f58ac50917434c660c1937fdb82b5c07a0aec6",
+  "git_sha": "97a1b97a881ff5c97fa823a21f0c410c7a045682",
   "date": "2026-12-23",
   "suite": "deterministic",
   "dataset_version": "retrieval@v2",
@@ -25,11 +25,11 @@
       "n": 29
     },
     "mrr (rerank off)": {
-      "value": 0.8189655172413793,
+      "value": 0.7672413793103449,
       "n": 29
     },
     "mrr lift": {
-      "value": 0.10632183908045967,
+      "value": 0.15804597701149414,
       "n": 29
     },
     "abstention recall (rerank)": {
@@ -65,13 +65,19 @@
     "rerank": {
       "configured": -5.131,
       "chosen": -5.131,
+      "gap_low": -6.287060737609863,
+      "gap_high": -3.974980354309082,
+      "false_rate": 0.034482758620689655,
       "scorer": "rerank",
       "embedder": "BAAI/bge-small-en-v1.5",
       "reranker": "Xenova/ms-marco-MiniLM-L-6-v2"
     },
     "cosine": {
       "configured": 0.6254,
-      "chosen": 0.6254,
+      "chosen": 0.6181,
+      "gap_low": 0.587853414182276,
+      "gap_high": 0.648254929326918,
+      "false_rate": 0.0,
       "scorer": "cosine",
       "embedder": "BAAI/bge-small-en-v1.5",
       "reranker": "Xenova/ms-marco-MiniLM-L-6-v2"
@@ -376,91 +382,91 @@
         "n_unanswerable": 7
       },
       {
-        "threshold": 0.6628723338690213,
+        "threshold": 0.648254929326918,
         "recall": 0.8571428571428571,
         "false_rate": 0.0,
         "n_answerable": 29,
         "n_unanswerable": 7
       },
       {
-        "threshold": 0.6885637621375611,
+        "threshold": 0.6632157761816915,
         "recall": 0.8571428571428571,
         "false_rate": 0.034482758620689655,
         "n_answerable": 29,
         "n_unanswerable": 7
       },
       {
-        "threshold": 0.7002966522463198,
+        "threshold": 0.675779142882931,
         "recall": 0.8571428571428571,
         "false_rate": 0.06896551724137931,
         "n_answerable": 29,
         "n_unanswerable": 7
       },
       {
-        "threshold": 0.7027793880964105,
+        "threshold": 0.6886629647813473,
         "recall": 0.8571428571428571,
         "false_rate": 0.10344827586206896,
         "n_answerable": 29,
         "n_unanswerable": 7
       },
       {
-        "threshold": 0.7053680034091552,
+        "threshold": 0.7027793880964105,
         "recall": 0.8571428571428571,
         "false_rate": 0.13793103448275862,
         "n_answerable": 29,
         "n_unanswerable": 7
       },
       {
-        "threshold": 0.7091177143857823,
+        "threshold": 0.7053680034091552,
         "recall": 0.8571428571428571,
         "false_rate": 0.1724137931034483,
         "n_answerable": 29,
         "n_unanswerable": 7
       },
       {
-        "threshold": 0.719759962551593,
-        "recall": 1.0,
-        "false_rate": 0.1724137931034483,
+        "threshold": 0.7091177143857823,
+        "recall": 0.8571428571428571,
+        "false_rate": 0.20689655172413793,
         "n_answerable": 29,
         "n_unanswerable": 7
       },
       {
-        "threshold": 0.7510978428546484,
+        "threshold": 0.719759962551593,
         "recall": 1.0,
         "false_rate": 0.20689655172413793,
         "n_answerable": 29,
         "n_unanswerable": 7
       },
       {
-        "threshold": 0.7560442460762219,
+        "threshold": 0.7510978428546484,
         "recall": 1.0,
         "false_rate": 0.2413793103448276,
         "n_answerable": 29,
         "n_unanswerable": 7
       },
       {
-        "threshold": 0.7577086975921806,
+        "threshold": 0.7560442460762219,
         "recall": 1.0,
         "false_rate": 0.27586206896551724,
         "n_answerable": 29,
         "n_unanswerable": 7
       },
       {
-        "threshold": 0.7594145083776531,
+        "threshold": 0.7577086975921806,
         "recall": 1.0,
         "false_rate": 0.3103448275862069,
         "n_answerable": 29,
         "n_unanswerable": 7
       },
       {
-        "threshold": 0.7709962129592896,
+        "threshold": 0.7594145083776531,
         "recall": 1.0,
         "false_rate": 0.3448275862068966,
         "n_answerable": 29,
         "n_unanswerable": 7
       },
       {
-        "threshold": 0.7994701624074562,
+        "threshold": 0.775287380043809,
         "recall": 1.0,
         "false_rate": 0.3793103448275862,
         "n_answerable": 29,
@@ -588,8 +594,8 @@
     ]
   },
   "rerank_latency_ms": {
-    "p50": 882.9230500850827,
-    "p95": 939.076335018035,
+    "p50": 474.6678499504924,
+    "p95": 656.4249848714098,
     "n": 36
   }
 }

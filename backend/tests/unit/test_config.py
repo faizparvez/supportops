@@ -413,22 +413,52 @@ def test_m3_retrieval_defaults() -> None:
     assert settings.abstain_min_cosine == 0.6254
 
 
-# AC25 (R33: the defaults are the thresholds the committed baseline chose, for these models)
-def test_abstain_defaults_match_the_committed_baseline() -> None:
-    results = sorted((REPO_ROOT / "docs" / "eval" / "results").glob("*.json"))
-    baselines = [json.loads(p.read_text(encoding="utf-8")) for p in results]
-    latest = [data for data in baselines if data["suite"] == "deterministic"][-1]
+def latest_deterministic_result() -> Path:
+    """The newest committed deterministic result; LLM-suite files (*-llm.json) are skipped."""
+    results = sorted(
+        path
+        for path in (REPO_ROOT / "docs" / "eval" / "results").glob("*.json")
+        if not path.name.endswith("-llm.json")
+    )
+    return results[-1]
+
+
+# AC25 (R33: the defaults sit inside the gap the committed baseline found, for these models)
+def test_abstain_defaults_lie_inside_the_committed_baseline_gap() -> None:
+    """Any threshold strictly inside the gap makes the same decisions on the golden set. The
+    exact midpoint isn't pinned: the cosine edges move by about 0.015 between runs, because the
+    HNSW index is approximate."""
+    from eval.metrics import SweepRow, threshold_gap
+
+    latest = json.loads(latest_deterministic_result().read_text(encoding="utf-8"))
     settings = bare_settings()
 
+    assert latest["suite"] == "deterministic"
     for scorer, default in (
         ("rerank", settings.abstain_min_rerank_score),
         ("cosine", settings.abstain_min_cosine),
     ):
         threshold = latest["thresholds"][scorer]
-        assert threshold["chosen"] == threshold["configured"] == default
+        low, high = threshold["gap_low"], threshold["gap_high"]
+        assert low is None or low < default, f"{scorer}: {default} is not above {low}"
+        assert default < high, f"{scorer}: {default} is not below {high}"
+        assert threshold["false_rate"] <= 0.10
         assert threshold["scorer"] == scorer
         assert threshold["embedder"] == INDEX_MODEL_ID
         assert threshold["reranker"] == RERANK_MODEL_ID
+        rows = [
+            SweepRow(row["threshold"], row["recall"], row["false_rate"])
+            for row in latest["sweeps"][scorer]
+        ]
+        gap = threshold_gap(rows)
+        assert (gap.low, gap.high, gap.false_rate) == (low, high, threshold["false_rate"])
+
+
+def test_threshold_references_name_the_latest_deterministic_result() -> None:
+    name = latest_deterministic_result().name
+
+    for path in ("backend/src/supportops/config.py", ".env.example", "docs/eval/README.md"):
+        assert name in (REPO_ROOT / path).read_text(encoding="utf-8"), path
 
 
 def test_m3_llm_defaults() -> None:
