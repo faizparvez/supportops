@@ -7,17 +7,23 @@ AC14 (R16, R18): test_the_latest_deterministic_result_reports_every_metric_with_
                  test_eval_readme_history_links_committed_m3_results,
                  test_ci_runs_the_deterministic_eval_after_the_tests_with_a_summary,
                  test_ci_model_cache_comment_names_both_models
-AC28 (R17, R52): test_a_committed_llm_result_reports_the_r17_metrics,
+AC28 (R17, R52): test_an_llm_result_file_reports_the_r17_metrics_with_n,
                  test_adr_0007_records_measured_tokens_and_turns_per_day
 AC39 (R51):      test_uv_lock_has_sse_starlette_and_no_langfuse
 AC40 (R52):      test_changed_adrs_have_an_m3_revised_line, test_roadmap_puts_langfuse_under_m7,
                  test_roadmap_m3_states_what_happens_to_the_spike
+
+"Committed" means tracked by git, not merely present on disk: `*-llm.json` results are
+gitignored, and a local run can leave untracked files that CI's checkout never has.
 """
 
 import json
 import re
+import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from uuid import uuid4
 
 import pytest
 
@@ -36,8 +42,20 @@ def load(path: Path) -> dict[str, Any]:
     return data
 
 
+def committed_results() -> list[Path]:
+    """The result files git tracks, so ignored or untracked local runs never count."""
+    done = subprocess.run(
+        ["git", "ls-files", "--", "docs/eval/results/*.json"],  # noqa: S607 - fixed arguments
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return sorted(REPO_ROOT / line for line in done.stdout.splitlines() if line)
+
+
 def deterministic_results() -> list[Path]:
-    return sorted(p for p in RESULTS.glob("*.json") if load(p).get("suite") == "deterministic")
+    return [p for p in committed_results() if load(p).get("suite") == "deterministic"]
 
 
 # ---------- Committed eval results (AC14, AC28) ----------
@@ -78,33 +96,57 @@ def test_the_latest_deterministic_result_reports_every_metric_with_n() -> None:
 # AC14 (docs/eval/README.md gets the M3 row of its history table)
 def test_eval_readme_history_links_committed_m3_results() -> None:
     rows = [line for line in read("docs/eval/README.md").splitlines() if line.startswith("| M3")]
+    committed = committed_results()
 
     assert rows, "no M3 row in the history table"
     for row in rows:
         links = re.findall(r"\(results/([^)]+\.json)\)", row)
         assert links, f"row links no result file: {row}"
         for name in links:
-            assert (RESULTS / name).is_file(), f"{name} is linked but not committed"
+            assert RESULTS / name in committed, f"{name} is linked but not committed"
             assert load(RESULTS / name)["suite"] == "deterministic"
 
 
-# AC28 (R17: what --suite llm reports, from a local run)
-def test_a_committed_llm_result_reports_the_r17_metrics() -> None:
-    results = sorted(p for p in RESULTS.glob("*.json") if load(p).get("suite") == "llm")
-    assert results, "no committed --suite llm result"
-    metrics = load(results[-1])["metrics"]
+# AC28 (R17: what --suite llm reports). LLM results are local and gitignored, so this builds
+# one from synthetic turns with the suite's own metrics and the real result writer.
+def test_an_llm_result_file_reports_the_r17_metrics_with_n(tmp_path: Path) -> None:
+    from eval.llm_suite import _metrics
+    from eval.results import EvalResult, write_result
+    from supportops.chat.handler import TurnResult
 
-    for name in (
-        "abstention recall",
-        "abstention precision",
-        "false abstention rate",
-        "citation validity",
-        "citation-check failure share",
-        "fallback use",
-        "mean tokens per call",
-    ):
+    answerable = SimpleNamespace(id="ret-001", answerable=True)
+    unanswerable = SimpleNamespace(id="una-001", answerable=False)
+    rows = [
+        (answerable, TurnResult(abstained=False, llm_call_id=uuid4()), None),
+        # The citation check failing counts as abstaining (R17).
+        (answerable, TurnResult(True, "citation_check", llm_call_id=uuid4()), None),
+        (unanswerable, TurnResult(abstained=True, reason="low_score"), None),
+    ]
+    calls = [
+        SimpleNamespace(status="ok", fallback_used=False, prompt_tokens=900, completion_tokens=100),
+        SimpleNamespace(status="ok", fallback_used=True, prompt_tokens=1100, completion_tokens=100),
+    ]
+    result = EvalResult(suite="llm", metrics=_metrics(rows, calls))  # type: ignore[arg-type]
+
+    path = write_result(result, tmp_path)
+
+    assert path.name.endswith("-llm.json"), "never overwrites the committed deterministic file"
+    data = load(path)
+    assert data["suite"] == "llm"
+    metrics = data["metrics"]
+    expected = {  # name: (value, n)
+        "abstention recall": (1.0, 1),
+        "abstention precision": (0.5, 2),
+        "false abstention rate": (0.5, 2),
+        "citation validity": (0.5, 2),
+        "citation-check failure share": (0.5, 2),
+        "fallback use": (0.5, 2),
+        "mean tokens per call": (1100.0, 2),
+    }
+    for name, (value, n) in expected.items():
         assert name in metrics, f"missing metric {name!r}"
-        assert "n" in metrics[name], f"{name} has no n"
+        assert metrics[name]["n"] == n, f"{name}: n"
+        assert metrics[name]["value"] == pytest.approx(value), f"{name}: value"
 
 
 def m3_revised_lines(number: str) -> list[str]:
