@@ -1,3 +1,4 @@
 - [Test patterns and coverage](project_test_patterns.md) — fixtures/patterns for spike, lifespan, bash-script and doc-check tests; spec 01 file map
 - [M1 test patterns](project_m1_test_patterns.md) — spec 02 support helpers, seed fixture behaviour, CI-only tests, Neon latency pitfall
 - [M2 test patterns](project_m2_test_patterns.md) — spec 03 worker/embedder/pdf helpers, bait rule, gap file test_m2_acceptance.py
+- [M3 test patterns](project_m3_test_patterns.md) — spec 04 chat-over-HTTP with fake models, counters, login spy; gap files test_m3_*
