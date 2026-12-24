@@ -14,7 +14,7 @@ from supportops.db.models import Order, OrderItem, Tenant, User
 from supportops.db.repositories.documents import create_document, get_document, requeue_document
 from supportops.db.repositories.jobs import enqueue_job, has_active_job
 from supportops.db.session import set_tenant, transaction
-from supportops.demo.constants import SEEDED_AT
+from supportops.demo.constants import SEEDED_AT, STARTER_QUESTIONS, SUPPORT_CONTACT
 from supportops.seed.data import TENANTS, SampleOrder, SampleTenant
 
 CURRENCY = "USD"
@@ -81,7 +81,11 @@ async def _seed_tenant(
         id=tenant.id,
         name=tenant.name,
         slug=tenant.slug,
-        settings={SEEDED_AT: now.isoformat()},
+        settings={
+            SEEDED_AT: now.isoformat(),
+            STARTER_QUESTIONS: list(tenant.starter_questions),
+            SUPPORT_CONTACT: tenant.support_contact,
+        },
     )
     await session.execute(
         new_tenant.on_conflict_do_update(

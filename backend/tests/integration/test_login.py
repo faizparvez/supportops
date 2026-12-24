@@ -6,6 +6,7 @@ from fastapi import FastAPI
 from httpx import AsyncClient, Response
 
 from support.api import api_client, csrf_headers, insert_admin
+from support.counters import reset_rate_counters
 from support.tenants import SHARED_EMAIL, TwoTenants
 from supportops.auth import passwords
 from supportops.auth.cookies import CSRF_COOKIE, SESSION_COOKIE
@@ -18,7 +19,9 @@ PASSWORD = "a-long-test-password-123"  # noqa: S105
 
 @pytest.fixture
 async def admin_with_password(two_tenants: TwoTenants, owner_conn: psycopg.Connection) -> str:
-    """Tenant A's upload admin; returns the stored hash."""
+    """Tenant A's upload admin; returns the stored hash. Counters start empty, so earlier
+    failed logins from the test client's address can't hit the sign-in limit (R43)."""
+    reset_rate_counters(owner_conn)
     hashed = await passwords.hash_password(PASSWORD)
     insert_admin(
         owner_conn, two_tenants.a.id, email=ADMIN_EMAIL, can_upload=True, password_hash=hashed

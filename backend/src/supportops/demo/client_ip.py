@@ -6,6 +6,8 @@ from ipaddress import IPv6Address, IPv6Network, ip_address
 
 from fastapi import Request
 
+from supportops.config import Settings
+
 UNKNOWN = "unknown"
 
 
@@ -43,3 +45,15 @@ def client_ip(request: Request, trusted_proxy_count: int) -> str:
 def hash_ip(ip: str, secret: str) -> str:
     """Keyed hash of an address. A plain hash could be reversed by trying every IPv4 address."""
     return hmac.new(secret.encode(), ip.encode(), hashlib.sha256).hexdigest()
+
+
+def hashed_client_ip(request: Request, settings: Settings) -> str:
+    """The only form in which a client's address leaves this module (R31).
+
+    The demo, login and chat routes all count clients by this value, so they agree on who a
+    client is and none of them ever stores or logs the address itself.
+    """
+    if settings.ip_hash_secret is None:  # Settings always fills it in (R40)
+        raise RuntimeError("IP_HASH_SECRET is missing")
+    ip = client_ip(request, settings.trusted_proxy_count)
+    return hash_ip(ip, settings.ip_hash_secret.get_secret_value())

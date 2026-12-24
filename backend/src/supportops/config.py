@@ -4,15 +4,18 @@ import logging
 import secrets
 from functools import lru_cache
 from pathlib import Path
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
 
 # HS256 and HMAC-SHA256 keys should be at least as long as the hash output (RFC 7518 §3.2).
 MIN_SECRET_BYTES = 32
+
+DEFAULT_GROQ_ANSWER_MODELS = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"]
 
 DEV_CORS_ORIGINS = ["http://localhost:5173"]
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}  # noqa: S104 - a hostname to reject
@@ -48,7 +51,7 @@ class Settings(BaseSettings):
 
     # M0b memory spike (docs/specs/01-...): off by default so normal startup never loads models.
     spike_enabled: bool = False
-    # The MiniLM-L6 cross-encoder is the optional RAM cost (ADR-0010), so it has its own flag.
+    # Rerank retrieval candidates with MiniLM-L6 (ADR-0010); false saves its RAM.
     reranker_enabled: bool = True
     # Where fastembed models live; the image bakes them into /app/.models.
     models_dir: Path = Path(".models")
@@ -87,6 +90,63 @@ class Settings(BaseSettings):
     chunk_size_chars: int = Field(default=1000, ge=200, le=1500)
     chunk_overlap_chars: int = Field(default=150, ge=0)
 
+    # ---- M3 retrieval (spec 04: R8, R11, R12, R33) ----
+    # Top-N per search side, and how many candidates the reranker sees.
+    retrieval_candidates: int = Field(default=20, ge=5, le=100)
+    # Chunks kept for the prompt.
+    retrieval_top_k: int = Field(default=5, ge=1, le=5)
+    # The k in RRF's 1 / (k + rank); 60 is the value from the original paper.
+    rrf_k: int = Field(default=60, ge=1)
+    # HNSW returns at most ef_search rows, so it must cover retrieval_candidates.
+    hnsw_ef_search: int = Field(default=100, ge=1, le=1000)
+    # Abstain before the LLM when the top chunk scores below these (R33). Chosen by the
+    # deterministic eval's sweep, docs/eval/results/2026-12-23-97a1b97.json (midpoint rule; any
+    # value inside the gap that file records makes the same decisions on the golden set),
+    # with embedder BAAI/bge-small-en-v1.5 and reranker Xenova/ms-marco-MiniLM-L-6-v2. Valid only
+    # for those models: change a model, rerun the sweep.
+    # Scorer `rerank`: MiniLM scores are raw logits (about -11 to +11), not 0-1.
+    abstain_min_rerank_score: float = -5.131
+    # Scorer `cosine`: used when RERANKER_ENABLED is false.
+    abstain_min_cosine: float = Field(default=0.6254, ge=-1, le=1)
+
+    # ---- M3 LLM chain (R19, R21, R26, R30) ----
+    groq_api_key: SecretStr | None = None
+    google_api_key: SecretStr | None = None
+    # NoDecode: a comma-separated string, never parsed as JSON (see split_model_list).
+    groq_answer_models: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: list(DEFAULT_GROQ_ANSWER_MODELS)
+    )
+    gemini_answer_model: str = "gemini-3.5-flash-lite"
+    llm_answer_max_tokens: int = Field(default=800, ge=50)
+    # Estimated tokens (characters / 3) for system message, history, chunks and question.
+    llm_prompt_max_tokens: int = Field(default=3000, ge=500)
+    chat_history_max_tokens: int = Field(default=500, ge=0)
+    llm_answer_temperature: float = Field(default=0.2, ge=0, le=2)
+    llm_request_timeout_seconds: float = Field(default=30, gt=0)
+    groq_reasoning_effort: Literal["low", "medium", "high"] = "low"
+    # Share of each provider's daily limit the demo may use, leaving room for mistakes.
+    llm_budget_headroom: float = Field(default=0.8, gt=0, le=1)
+    # Provider limits, per model (console.groq.com/settings/limits, AI Studio, 2026-12-21).
+    groq_daily_token_limit: int = Field(default=200000, ge=1)
+    groq_daily_request_limit: int = Field(default=100, ge=1)
+    # Recorded, not enforced until M6.
+    groq_minute_token_limit: int = Field(default=8000, ge=1)
+    groq_minute_request_limit: int = Field(default=10, ge=1)
+    gemini_daily_request_limit: int = Field(default=500, ge=1)
+    gemini_minute_request_limit: int = Field(default=15, ge=1)
+    gemini_minute_token_limit: int = Field(default=250000, ge=1)
+    # Our own cap: Gemini's free tier has no daily token limit. No headroom applied.
+    gemini_daily_token_cap: int = Field(default=1000000, ge=1)
+
+    # ---- M3 request limits (R39, R40, R43, D4) ----
+    chat_max_message_chars: int = Field(default=1000, ge=1, le=4000)
+    chat_messages_per_ip_per_hour: int = Field(default=10, ge=1)
+    chat_messages_per_ip_per_day: int = Field(default=20, ge=1)
+    chat_max_conversations_per_customer: int = Field(default=20, ge=1)
+    login_window_minutes: int = Field(default=15, ge=1, le=1440)
+    login_failures_per_ip: int = Field(default=10, ge=1)
+    login_failures_per_account: int = Field(default=20, ge=1)
+
     @field_validator(
         "database_url",
         "app_database_url",
@@ -96,6 +156,8 @@ class Settings(BaseSettings):
         "jwt_secret",
         "ip_hash_secret",
         "seed_admin_password",
+        "groq_api_key",
+        "google_api_key",
         "worker_in_process",
         "worker_poll_seconds",
         mode="before",
@@ -104,6 +166,33 @@ class Settings(BaseSettings):
     def empty_is_none(cls, value: object) -> object:
         """A blank value (as in .env.example) means "not configured", not an empty value."""
         return None if value == "" else value
+
+    @field_validator("groq_answer_models", mode="before")
+    @classmethod
+    def split_model_list(cls, value: object) -> object:
+        """Read GROQ_ANSWER_MODELS as "a,b,c": model IDs hold slashes, and JSON is easy to typo.
+
+        Empty entries are dropped; an empty list is refused, because the chain needs a model.
+        """
+        if isinstance(value, str):
+            value = [part.strip() for part in value.split(",")]
+        if isinstance(value, list):
+            value = [item for item in value if item]
+            if not value:
+                raise ValueError("GROQ_ANSWER_MODELS must name at least one model")
+        return value
+
+    @model_validator(mode="after")
+    def retrieval_sizes_fit(self) -> "Settings":
+        """Keep the retrieval sizes consistent (R8, R11).
+
+        HNSW returns at most ef_search rows, so a smaller value would silently cut the top-N.
+        """
+        if self.retrieval_top_k > self.retrieval_candidates:
+            raise ValueError("RETRIEVAL_TOP_K must not exceed RETRIEVAL_CANDIDATES")
+        if self.hnsw_ef_search < self.retrieval_candidates:
+            raise ValueError("HNSW_EF_SEARCH must be at least RETRIEVAL_CANDIDATES")
+        return self
 
     @model_validator(mode="after")
     def no_localhost_cors_outside_development(self) -> "Settings":

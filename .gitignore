@@ -40,3 +40,6 @@ Thumbs.db
 # Windows reserved name that stray `> nul` redirects in Git Bash can create
 nul
 .claude/sdd/tmp/
+
+# LLM-suite results: local, quota-spending runs; only deterministic results are committed.
+docs/eval/results/*-llm.json

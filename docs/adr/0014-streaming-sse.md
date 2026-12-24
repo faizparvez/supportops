@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-28
+- **Revised:** 2026-12-22 (M3, spec 04 Q1): a `replace` event is added. Tokens stream as they arrive; the citation check runs when the answer is complete, and if it fails one `replace` event carries the abstain message, which the SPA swaps in (only that text is saved). The SPA shows "Checking sources..." while the stream is open and citation chips only after `done`. M3's order is tokens → (citations | one `replace`) → `suggestions` → `done`, or one `error`. The stream is a `POST` read with `fetch` and a `ReadableStream` (`frontend/src/lib/sse.ts`), served with `X-Accel-Buffering: no` and a 15-second ping.
 
 ## Context
 

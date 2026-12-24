@@ -73,7 +73,8 @@ jobs:
           psql -v ON_ERROR_STOP=1 -U postgres -d supportops_test
           < scripts/ci_create_roles.sql
 
-      # bge-small for test_real_model.py. Keyed on the script, which pins the model ids.
+      # bge-small and MiniLM-L6 for test_real_model.py and the eval. Keyed on the script, which
+      # pins the model ids.
       - name: Cache models
         uses: actions/cache@v4
         with:
@@ -85,6 +86,13 @@ jobs:
 
       - name: Tests (unit + integration)
         run: venv/bin/python -m pytest
+
+      # Spec 04, R18: retrieval quality and abstention with no LLM. It resets the test database,
+      # so it runs after pytest. Report-only: it fails only on a crash or a cross-tenant leak.
+      - name: Eval (deterministic, report-only)
+        env:
+          HF_HUB_OFFLINE: "1"
+        run: venv/bin/python -m eval.run --suite deterministic --summary "$GITHUB_STEP_SUMMARY"
 
       # !cancelled(): the count is reported even when a test failed.
       - name: Cross-tenant leak count (must be 0)

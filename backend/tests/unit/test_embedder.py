@@ -1,6 +1,8 @@
 """The embedder interface and its fake (spec 03, R28, R29, R31)."""
 
 import math
+import re
+from pathlib import Path
 
 import pytest
 
@@ -11,7 +13,10 @@ from supportops.retrieval.embedder import (
     Embedder,
     FastembedEmbedder,
 )
-from supportops.spike.steps import EMBED_MODEL
+from supportops.retrieval.reranker import RERANK_MODEL_ID
+from supportops.spike.steps import EMBED_MODEL, RERANK_MODEL
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
 def test_index_model_is_the_one_the_spike_measured() -> None:
@@ -52,3 +57,12 @@ def test_fake_counts_calls_and_can_misbehave() -> None:
 def test_fake_satisfies_the_protocol() -> None:
     embedder: Embedder = FakeEmbedder()
     assert embedder.model_id == FAKE_MODEL_ID
+
+
+# Spec 04, R12: the chat reranks with the model the spike measured and the script downloads
+def test_rerank_model_is_the_one_the_spike_measured_and_the_script_downloads() -> None:
+    script = (REPO_ROOT / "scripts" / "download_models.sh").read_text(encoding="utf-8")
+    downloaded = re.search(r'^RERANK_MODEL="([^"]+)"', script, re.MULTILINE)
+
+    assert downloaded is not None
+    assert RERANK_MODEL_ID == RERANK_MODEL == downloaded.group(1)

@@ -9,8 +9,11 @@ from psycopg import errors
 from support.tenants import (
     TwoTenants,
     insert_chunk,
+    insert_conversation,
     insert_item,
     insert_job,
+    insert_llm_call,
+    insert_message,
     insert_order,
     set_tenant,
 )
@@ -109,3 +112,45 @@ def test_deleting_a_document_deletes_its_chunks_and_jobs(
 
     assert chunks == set()
     assert jobs == {a.bait.queued.job_id, a.bait.expired.job_id}
+
+
+# Spec 04, AC2 (a valid tenant A conversation, except that its customer is tenant B's)
+def test_conversation_for_another_tenants_customer_is_refused(
+    owner_conn: psycopg.Connection, two_tenants_with_job_bait: TwoTenants
+) -> None:
+    world = two_tenants_with_job_bait
+    with pytest.raises(errors.ForeignKeyViolation), owner_conn.transaction():
+        set_tenant(owner_conn, world.a.id)
+        insert_conversation(
+            owner_conn, conversation_id=uuid4(), tenant_id=world.a.id, customer_id=world.b1.id
+        )
+
+
+# Spec 04, AC2
+def test_message_in_another_tenants_conversation_is_refused(
+    owner_conn: psycopg.Connection, two_tenants_with_job_bait: TwoTenants
+) -> None:
+    world = two_tenants_with_job_bait
+    with pytest.raises(errors.ForeignKeyViolation), owner_conn.transaction():
+        set_tenant(owner_conn, world.a.id)
+        insert_message(
+            owner_conn,
+            message_id=uuid4(),
+            tenant_id=world.a.id,
+            conversation_id=world.b.conversation.id,
+        )
+
+
+# Spec 04, AC2
+def test_llm_call_for_another_tenants_conversation_is_refused(
+    owner_conn: psycopg.Connection, two_tenants_with_job_bait: TwoTenants
+) -> None:
+    world = two_tenants_with_job_bait
+    with pytest.raises(errors.ForeignKeyViolation), owner_conn.transaction():
+        set_tenant(owner_conn, world.a.id)
+        insert_llm_call(
+            owner_conn,
+            llm_call_id=uuid4(),
+            tenant_id=world.a.id,
+            conversation_id=world.b.conversation.id,
+        )

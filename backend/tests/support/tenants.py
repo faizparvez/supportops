@@ -16,15 +16,31 @@ from uuid import UUID, uuid4
 import psycopg
 from psycopg import sql
 
-TENANT_TABLES = ("users", "orders", "order_items", "documents", "chunks", "jobs")
-# TRUNCATE ignores RLS and must name every table that references tenants.
-ALL_TABLES = "tenants, users, orders, order_items, documents, chunks, jobs"
+TENANT_TABLES = (
+    "users",
+    "orders",
+    "order_items",
+    "documents",
+    "chunks",
+    "jobs",
+    "conversations",
+    "messages",
+    "llm_calls",
+)
+# TRUNCATE ignores RLS and must name every table that references tenants, plus rate_counters
+# (no tenant), so every test starts with empty limits.
+ALL_TABLES = (
+    "tenants, users, orders, order_items, documents, chunks, jobs,"
+    " conversations, messages, llm_calls, rate_counters"
+)
 SHARED_EMAIL = "sam@customer.example"
 SHARED_IP_HASH = "f" * 64
 SHARED_TITLE = "Returns and refunds"
 SHARED_CONTENT = b"# Returns and refunds\n\nRefunds are issued within 30 days of delivery.\n"
 SHARED_SHA256 = hashlib.sha256(SHARED_CONTENT).hexdigest()
 CHUNK_TEXT = "Refunds are issued within 30 days of delivery."
+SHARED_MESSAGE = "Can I return my sneakers?"
+SHARED_LLM_MODEL = "openai/gpt-oss-120b"
 FIXTURE_MODEL = "test/fake-384"
 # Only tenant B's bait has a chunk from this model, so a check for "another model in this tenant"
 # that forgets its tenant filter finds it.
@@ -61,6 +77,15 @@ class SeededDocument:
 
 
 @dataclass(frozen=True)
+class SeededConversation:
+    """One conversation of the tenant's first customer, with one message and one LLM call."""
+
+    id: UUID
+    message_id: UUID
+    llm_call_id: UUID
+
+
+@dataclass(frozen=True)
 class JobBait:
     """Rows a worker could claim: one queued job, one processing job whose lease has expired."""
 
@@ -77,6 +102,7 @@ class SeededTenant:
     customers: tuple[SeededUser, ...]
     expired_demo: SeededUser
     indexed_document: SeededDocument
+    conversation: SeededConversation
     bait: JobBait | None = None
 
     @property
@@ -96,6 +122,9 @@ class SeededTenant:
             "documents": {document.id for document in documents},
             "chunks": {chunk for document in documents for chunk in document.chunk_ids},
             "jobs": {document.job_id for document in documents},
+            "conversations": {self.conversation.id},
+            "messages": {self.conversation.message_id},
+            "llm_calls": {self.conversation.llm_call_id},
         }[table]
 
 
@@ -214,12 +243,29 @@ def _insert_tenant(
     insert_job(
         conn, job_id=document.job_id, tenant_id=tenant_id, document_id=document.id, status="done"
     )
+    conversation = SeededConversation(id=uuid4(), message_id=uuid4(), llm_call_id=uuid4())
+    insert_conversation(
+        conn, conversation_id=conversation.id, tenant_id=tenant_id, customer_id=customers[0].id
+    )
+    insert_message(
+        conn,
+        message_id=conversation.message_id,
+        tenant_id=tenant_id,
+        conversation_id=conversation.id,
+    )
+    insert_llm_call(
+        conn,
+        llm_call_id=conversation.llm_call_id,
+        tenant_id=tenant_id,
+        conversation_id=conversation.id,
+    )
     return SeededTenant(
         id=tenant_id,
         slug=slug,
         customers=customers,
         expired_demo=expired,
         indexed_document=document,
+        conversation=conversation,
     )
 
 
@@ -350,6 +396,45 @@ def insert_job(
         "INSERT INTO jobs (id, tenant_id, document_id, status, attempts, run_after, locked_by,"
         " lease_expires_at) VALUES (%s, %s, %s, %s, %s, coalesce(%s, now()), %s, %s)",
         (job_id, tenant_id, document_id, status, attempts, run_after, locked_by, lease_expires_at),
+    )
+
+
+def insert_conversation(
+    conn: psycopg.Connection, *, conversation_id: UUID, tenant_id: UUID, customer_id: UUID
+) -> None:
+    """Insert one active conversation; separate IDs let a test mix tenants on purpose."""
+    conn.execute(
+        "INSERT INTO conversations (id, tenant_id, customer_id) VALUES (%s, %s, %s)",
+        (conversation_id, tenant_id, customer_id),
+    )
+
+
+def insert_message(
+    conn: psycopg.Connection,
+    *,
+    message_id: UUID,
+    tenant_id: UUID,
+    conversation_id: UUID,
+    role: str = "user",
+    content: str = SHARED_MESSAGE,
+) -> None:
+    """Insert one message with the shared text; separate IDs let a test mix tenants on purpose."""
+    conn.execute(
+        "INSERT INTO messages (id, tenant_id, conversation_id, role, content)"
+        " VALUES (%s, %s, %s, %s, %s)",
+        (message_id, tenant_id, conversation_id, role, content),
+    )
+
+
+def insert_llm_call(
+    conn: psycopg.Connection, *, llm_call_id: UUID, tenant_id: UUID, conversation_id: UUID | None
+) -> None:
+    """Insert one successful answer call with the shared model and token counts."""
+    conn.execute(
+        "INSERT INTO llm_calls (id, tenant_id, conversation_id, role, provider, model,"
+        " prompt_tokens, completion_tokens, usage_reported, latency_ms, status)"
+        " VALUES (%s, %s, %s, 'answer', 'groq', %s, 1200, 80, true, 900, 'ok')",
+        (llm_call_id, tenant_id, conversation_id, SHARED_LLM_MODEL),
     )
 
 

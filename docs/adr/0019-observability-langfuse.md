@@ -2,6 +2,7 @@
 
 - **Status:** Accepted. Langfuse over LangSmith confirmed by the author 2026-11-28.
 - **Date:** 2026-11-28
+- **Revised:** 2026-12-22 (M3, spec 04): Langfuse moves to M7 (the author's sprint cut); M3 has no tracing. `llm_calls` (built in M3) already records every answer call's model, tokens, latency, fallback and status for the dashboard, which never reads Langfuse.
 
 ## Context
 

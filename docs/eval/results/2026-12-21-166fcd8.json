@@ -1,0 +1,567 @@
+{
+  "git_sha": "166fcd89b10f0d918755dddc958ac3eb18ecc571",
+  "date": "2026-12-21",
+  "suite": "deterministic",
+  "dataset_version": "retrieval@v1",
+  "models": {
+    "embedder": "BAAI/bge-small-en-v1.5",
+    "reranker": "Xenova/ms-marco-MiniLM-L-6-v2"
+  },
+  "metrics": {
+    "recall@5 (rerank on)": {
+      "value": 0.9629629629629629,
+      "n": 27
+    },
+    "recall@5 (rerank off)": {
+      "value": 0.9629629629629629,
+      "n": 27
+    },
+    "recall@5 lift": {
+      "value": 0.0,
+      "n": 27
+    },
+    "mrr (rerank on)": {
+      "value": 0.9444444444444444,
+      "n": 27
+    },
+    "mrr (rerank off)": {
+      "value": 0.8981481481481481,
+      "n": 27
+    },
+    "mrr lift": {
+      "value": 0.04629629629629628,
+      "n": 27
+    },
+    "abstention recall (rerank)": {
+      "value": 1.0,
+      "n": 7
+    },
+    "abstention precision (rerank)": {
+      "value": 1.0,
+      "n": 34
+    },
+    "false-abstention rate (rerank)": {
+      "value": 0.0,
+      "n": 27
+    },
+    "abstention recall (cosine)": {
+      "value": 0.8571428571428571,
+      "n": 7
+    },
+    "abstention precision (cosine)": {
+      "value": 1.0,
+      "n": 34
+    },
+    "false-abstention rate (cosine)": {
+      "value": 0.0,
+      "n": 27
+    },
+    "leak_count": {
+      "value": 0,
+      "n": 340
+    }
+  },
+  "thresholds": {
+    "rerank": {
+      "configured": -4.0984,
+      "chosen": -4.0984,
+      "scorer": "rerank",
+      "embedder": "BAAI/bge-small-en-v1.5",
+      "reranker": "Xenova/ms-marco-MiniLM-L-6-v2"
+    },
+    "cosine": {
+      "configured": 0.6382,
+      "chosen": 0.6382,
+      "scorer": "cosine",
+      "embedder": "BAAI/bge-small-en-v1.5",
+      "reranker": "Xenova/ms-marco-MiniLM-L-6-v2"
+    }
+  },
+  "sweeps": {
+    "rerank": [
+      {
+        "threshold": -11.303491592407227,
+        "recall": 0.0,
+        "false_rate": 0.0,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": -11.293929100036621,
+        "recall": 0.14285714285714285,
+        "false_rate": 0.0,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": -11.240531921386719,
+        "recall": 0.2857142857142857,
+        "false_rate": 0.0,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": -11.015851974487305,
+        "recall": 0.42857142857142855,
+        "false_rate": 0.0,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": -10.73880672454834,
+        "recall": 0.5714285714285714,
+        "false_rate": 0.0,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": -10.587004661560059,
+        "recall": 0.7142857142857143,
+        "false_rate": 0.0,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": -6.287060737609863,
+        "recall": 0.8571428571428571,
+        "false_rate": 0.0,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": -1.9097256660461426,
+        "recall": 1.0,
+        "false_rate": 0.0,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": -1.3082289695739746,
+        "recall": 1.0,
+        "false_rate": 0.037037037037037035,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 3.6997172832489014,
+        "recall": 1.0,
+        "false_rate": 0.07407407407407407,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 4.113923072814941,
+        "recall": 1.0,
+        "false_rate": 0.1111111111111111,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 4.535938262939453,
+        "recall": 1.0,
+        "false_rate": 0.14814814814814814,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 5.308638095855713,
+        "recall": 1.0,
+        "false_rate": 0.18518518518518517,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 5.647849082946777,
+        "recall": 1.0,
+        "false_rate": 0.2222222222222222,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 5.899574279785156,
+        "recall": 1.0,
+        "false_rate": 0.25925925925925924,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 6.004344940185547,
+        "recall": 1.0,
+        "false_rate": 0.2962962962962963,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 6.362103462219238,
+        "recall": 1.0,
+        "false_rate": 0.3333333333333333,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 6.375220775604248,
+        "recall": 1.0,
+        "false_rate": 0.37037037037037035,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 6.89151668548584,
+        "recall": 1.0,
+        "false_rate": 0.4074074074074074,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 7.163658142089844,
+        "recall": 1.0,
+        "false_rate": 0.4444444444444444,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 7.471120834350586,
+        "recall": 1.0,
+        "false_rate": 0.48148148148148145,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 7.545424938201904,
+        "recall": 1.0,
+        "false_rate": 0.5185185185185185,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 8.050249099731445,
+        "recall": 1.0,
+        "false_rate": 0.5555555555555556,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 8.145855903625488,
+        "recall": 1.0,
+        "false_rate": 0.5925925925925926,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 8.158878326416016,
+        "recall": 1.0,
+        "false_rate": 0.6296296296296297,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 8.276504516601562,
+        "recall": 1.0,
+        "false_rate": 0.6666666666666666,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 8.579389572143555,
+        "recall": 1.0,
+        "false_rate": 0.7037037037037037,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 8.652671813964844,
+        "recall": 1.0,
+        "false_rate": 0.7407407407407407,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 9.091148376464844,
+        "recall": 1.0,
+        "false_rate": 0.7777777777777778,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 9.171957015991211,
+        "recall": 1.0,
+        "false_rate": 0.8148148148148148,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 9.268921852111816,
+        "recall": 1.0,
+        "false_rate": 0.8518518518518519,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 9.49928092956543,
+        "recall": 1.0,
+        "false_rate": 0.8888888888888888,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 9.623974800109863,
+        "recall": 1.0,
+        "false_rate": 0.9259259259259259,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 9.888869285583496,
+        "recall": 1.0,
+        "false_rate": 0.9629629629629629,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      }
+    ],
+    "cosine": [
+      {
+        "threshold": 0.45058027204392803,
+        "recall": 0.0,
+        "false_rate": 0.0,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 0.5490616443010224,
+        "recall": 0.14285714285714285,
+        "false_rate": 0.0,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 0.5595292019703749,
+        "recall": 0.2857142857142857,
+        "false_rate": 0.0,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 0.5759876036625533,
+        "recall": 0.42857142857142855,
+        "false_rate": 0.0,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 0.5868048071861309,
+        "recall": 0.5714285714285714,
+        "false_rate": 0.0,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 0.587853414182276,
+        "recall": 0.7142857142857143,
+        "false_rate": 0.0,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 0.6885637621375611,
+        "recall": 0.8571428571428571,
+        "false_rate": 0.0,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 0.7027793880964105,
+        "recall": 0.8571428571428571,
+        "false_rate": 0.037037037037037035,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 0.7053680034091552,
+        "recall": 0.8571428571428571,
+        "false_rate": 0.07407407407407407,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 0.7091177143857823,
+        "recall": 0.8571428571428571,
+        "false_rate": 0.1111111111111111,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 0.719759962551593,
+        "recall": 1.0,
+        "false_rate": 0.1111111111111111,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 0.7510978428546484,
+        "recall": 1.0,
+        "false_rate": 0.14814814814814814,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 0.7577086975921806,
+        "recall": 1.0,
+        "false_rate": 0.18518518518518517,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 0.7594145083776531,
+        "recall": 1.0,
+        "false_rate": 0.2222222222222222,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 0.7709962129592896,
+        "recall": 1.0,
+        "false_rate": 0.25925925925925924,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 0.7994701624074562,
+        "recall": 1.0,
+        "false_rate": 0.2962962962962963,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 0.8032829639360728,
+        "recall": 1.0,
+        "false_rate": 0.3333333333333333,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 0.8039251203626308,
+        "recall": 1.0,
+        "false_rate": 0.37037037037037035,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 0.8089821338653622,
+        "recall": 1.0,
+        "false_rate": 0.4074074074074074,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 0.8117000106483705,
+        "recall": 1.0,
+        "false_rate": 0.4444444444444444,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 0.8149294477785349,
+        "recall": 1.0,
+        "false_rate": 0.48148148148148145,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 0.8200913912085117,
+        "recall": 1.0,
+        "false_rate": 0.5185185185185185,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 0.8216546667608434,
+        "recall": 1.0,
+        "false_rate": 0.5555555555555556,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 0.8237280354661936,
+        "recall": 1.0,
+        "false_rate": 0.5925925925925926,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 0.826323246171381,
+        "recall": 1.0,
+        "false_rate": 0.6296296296296297,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 0.8336026916981549,
+        "recall": 1.0,
+        "false_rate": 0.6666666666666666,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 0.8375582404538823,
+        "recall": 1.0,
+        "false_rate": 0.7037037037037037,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 0.8408687961360457,
+        "recall": 1.0,
+        "false_rate": 0.7407407407407407,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 0.8585414206112277,
+        "recall": 1.0,
+        "false_rate": 0.7777777777777778,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 0.862269596782977,
+        "recall": 1.0,
+        "false_rate": 0.8148148148148148,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 0.8656644999084954,
+        "recall": 1.0,
+        "false_rate": 0.8518518518518519,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 0.8716187630154238,
+        "recall": 1.0,
+        "false_rate": 0.8888888888888888,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 0.8716217019670729,
+        "recall": 1.0,
+        "false_rate": 0.9259259259259259,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      },
+      {
+        "threshold": 0.871989454984351,
+        "recall": 1.0,
+        "false_rate": 0.9629629629629629,
+        "n_answerable": 27,
+        "n_unanswerable": 7
+      }
+    ]
+  },
+  "rerank_latency_ms": {
+    "p50": 444.0358499996364,
+    "p95": 636.1085999815259,
+    "n": 34
+  }
+}

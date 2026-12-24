@@ -5,8 +5,10 @@ from pathlib import Path
 
 import pytest
 from fastapi import Request
+from pydantic import SecretStr
 
-from supportops.demo.client_ip import client_ip, hash_ip
+from supportops.config import Settings
+from supportops.demo.client_ip import client_ip, hash_ip, hashed_client_ip
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SOCKET = "192.0.2.10"
@@ -95,6 +97,25 @@ def test_hash_is_keyed_and_hides_the_address() -> None:
     assert hashed == hash_ip(SOCKET, "secret-one")
     assert hashed != hash_ip(SOCKET, "secret-two")
     assert hashed != hash_ip("192.0.2.11", "secret-one")
+
+
+# R31, R40, R43 (the demo, login and chat routes share one hash, taken from the trusted entry)
+def test_hashed_client_ip_hashes_the_trusted_address() -> None:
+    settings = Settings.model_construct(
+        ip_hash_secret=SecretStr("secret-one"), trusted_proxy_count=1
+    )
+
+    hashed = hashed_client_ip(request("1.1.1.1, 198.51.100.1"), settings)
+
+    assert hashed == hash_ip("198.51.100.1", "secret-one")
+    assert "198.51.100.1" not in hashed
+
+
+def test_hashed_client_ip_refuses_without_a_secret() -> None:
+    settings = Settings.model_construct(ip_hash_secret=None, trusted_proxy_count=0)
+
+    with pytest.raises(RuntimeError, match="IP_HASH_SECRET"):
+        hashed_client_ip(request(), settings)
 
 
 # AC23 (uvicorn otherwise rewrites the client address from headers before the app sees it)

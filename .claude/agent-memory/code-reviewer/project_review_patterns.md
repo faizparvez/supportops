@@ -22,7 +22,14 @@ Confirmed conventions (feature 03, M2 ingestion, reviewed 2026-12-21):
 - No critical/high again; findings were empty-input edge (whitespace md -> indexed, 0 chunks) and untested limits.
 - Recheck 2026-12-21: CR1/CR2/QR2 all fixed with regression tests (author mutation-checks router-limit tests). Fix summaries in review.md were accurate.
 
+Confirmed conventions (feature 04, M3 RAG chat, reviewed 2026-12-24):
+- Chat turn = `chat/handler.py::answer_turn` (async generator of typed events) behind `api/chat.py`; chain = `BudgetedModel` wrappers in `.with_fallbacks()`; `LlmCallTracker` owns reservations + the one `llm_calls` row; cleanup in `finally` under `anyio.CancelScope(shield=True)`.
+- All limits = `ratelimit/counters.py::try_increment` upsert on `rate_counters` (no RLS). Fakes: FakeEmbedder(error=...), FakeReranker, ScriptedChatModel.
+- No critical/high again. Findings: generator paths that catch only named exceptions (stream ends with no `error` event), untested `internal` error path, empty model answer.
+- Recheck 2026-12-24: CR1/CR2/SR1 fixed with tests, but the CR2 test covered only the branch named in the user's instruction, not the retrieval branch the review cited. Check that regression tests cover the exact branch named in the finding.
+
 Recurring issues to check first:
+- Async-generator handlers that catch only specific exception classes: check that every path still ends with the promised terminal event.
 - "Empty after processing" inputs: one source type guarded (PDF NO_TEXT), the other not.
 - Two-layer limits where tests only hit the inner layer (router limit untested).
 - Calls made outside the guarded wrapper that can crash startup despite a "never crash" requirement.

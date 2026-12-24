@@ -5,7 +5,7 @@ import { apiError, stubApi } from '@/test/api'
 import { adminLoginErrorMessage, uploadErrorMessage } from '@/lib/errors'
 
 import { adminLogin, logout, tryAsAdmin, tryAsCustomer } from './auth'
-import { ApiError, apiGet, apiPost, RateLimitError, UnauthorizedError } from './client'
+import { ApiError, apiGet, apiPost, csrfToken, RateLimitError, UnauthorizedError } from './client'
 import { fetchDocuments, uploadDocument } from './documents'
 import { fetchOrders } from './orders'
 
@@ -32,6 +32,19 @@ describe('apiGet', () => {
     const error = await apiGet('/orders').catch((e: unknown) => e)
     expect(error).toBeInstanceOf(ApiError)
     expect(error).toMatchObject({ status: 503 })
+  })
+})
+
+describe('csrfToken', () => {
+  it('fetches a new token from /auth/csrf each time', async () => {
+    let issued = 0
+    const calls = stubApi({
+      'GET /auth/csrf': () => Response.json({ csrf_token: `token-${++issued}` }),
+    })
+
+    expect(await csrfToken()).toBe('token-1')
+    expect(await csrfToken()).toBe('token-2')
+    expect(calls).toEqual(['GET /auth/csrf', 'GET /auth/csrf'])
   })
 })
 

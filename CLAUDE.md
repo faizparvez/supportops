@@ -16,7 +16,7 @@ The design and build order live in four docs. Read the relevant one before start
 
 ## Current state
 
-M0a, M0b, M1 and M2 (slim) done. M1: `tenants`, `users`, `orders` and `order_items` with forced RLS, JWT cookie sessions with CSRF, one-click demo login, seeder, demo-user cleanup, SPA login and orders pages. M2: `documents`, `chunks` and `jobs` with forced RLS, Markdown and PDF upload, a `SKIP LOCKED` ingestion worker (`supportops.jobs`) with leases and fenced completion, bge-small embeddings, seeded policy documents, and the admin document list. No Render service was ever created, so nothing is hosted: the Oracle deploy comes next, after M2. See Commands below. The stack is recorded in `docs/adr/` (index: `docs/adr/README.md`). Summary:
+M0a, M0b, M1, M2 (slim) and M3 done. M1: `tenants`, `users`, `orders` and `order_items` with forced RLS, JWT cookie sessions with CSRF, one-click demo login, seeder, demo-user cleanup, SPA login and orders pages. M2: `documents`, `chunks` and `jobs` with forced RLS, Markdown and PDF upload, a `SKIP LOCKED` ingestion worker (`supportops.jobs`) with leases and fenced completion, bge-small embeddings, seeded policy documents, and the admin document list. M3: `conversations`, `messages`, `llm_calls` (forced RLS) and `rate_counters`; hybrid search (pgvector + full-text, RRF) with a MiniLM rerank; a three-Groq-model chain with a Gemini fallback, each model behind a daily token and request pool; a grounded prompt with a citation check in code and abstention with a human offer; `POST /conversations` and an SSE `POST /chat/{id}/messages`; per-IP chat and login limits; the SPA chat page; the golden set with a deterministic eval in CI and a local LLM eval. No Render service was ever created, so nothing is hosted: the Oracle deploy comes next. See Commands below. The stack is recorded in `docs/adr/` (index: `docs/adr/README.md`). Summary:
 
 - **Backend:** Python 3.13 + uv, FastAPI, SQLAlchemy 2 async + Alembic, psycopg 3.
 - **Frontend:** Vite + React + TypeScript SPA.
@@ -114,7 +114,18 @@ bash scripts/download_models.sh
 venv/Scripts/python -m supportops.jobs --drain     # index everything queued, then exit
 venv/Scripts/python -m supportops.jobs             # poll until Ctrl+C
 
-# Eval: not yet (M3).
+# Eval. The deterministic suite (no LLM, runs in CI) RESETS THE TEST DATABASE: never run it
+# at the same time as pytest. Needs the TEST_ URLs and the models (download_models.sh).
+venv/Scripts/python -m eval.run --suite deterministic
+# The LLM suite: real provider calls, local only (refuses when CI is set). Uses the dev
+# database, so it shares the demo's daily model pools; seed and drain first.
+venv/Scripts/python -m eval.run --suite llm --ids ret-001,ret-002,una-001
+# Measure the primary model that serves chat (spends its pool; warns with today's usage first).
+# --repeat N reports each question's citation-check failure share.
+venv/Scripts/python -m eval.run --suite llm --model openai/gpt-oss-120b --allow-primary --repeat 5 --ids ret-001
+
+# Live check of every configured answer model (local only, never in CI): one tiny call each.
+venv/Scripts/python scripts/smoke_llm_chain.py
 ```
 
 - Tests read `TEST_DATABASE_URL` and `TEST_APP_DATABASE_URL` (Neon `test` branch), never the dev URLs: `backend/tests/conftest.py` swaps them in, because integration tests migrate down and up.

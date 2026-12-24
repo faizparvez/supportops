@@ -45,6 +45,16 @@ export function apiGet<T>(path: string): Promise<T> {
   return request<T>(path)
 }
 
+/**
+ * A fresh CSRF token for the current session. Not cached, because it only works for the session
+ * it was issued in, and that changes on login, logout and expiry. The chat's streamed POST uses
+ * it directly, since it can't go through apiPost.
+ */
+export async function csrfToken(): Promise<string> {
+  const { csrf_token } = await apiGet<{ csrf_token: string }>('/auth/csrf')
+  return csrf_token
+}
+
 /** A POST body: JSON, or a form with files. */
 export interface PostBody {
   json?: unknown
@@ -52,15 +62,13 @@ export interface PostBody {
 }
 
 /**
- * POST with a CSRF token. The token is fetched each time, not cached, because it only works for
- * the session it was issued in, and that changes on login, logout and expiry.
+ * POST with a CSRF token, fetched each time (see csrfToken).
  *
  * A FormData body gets no Content-Type from us: the browser must set it, because only the
  * browser knows the multipart boundary it writes into the body.
  */
 export async function apiPost<T>(path: string, body?: PostBody): Promise<T> {
-  const { csrf_token } = await apiGet<{ csrf_token: string }>('/auth/csrf')
-  const headers: Record<string, string> = { 'X-CSRF-Token': csrf_token }
+  const headers: Record<string, string> = { 'X-CSRF-Token': await csrfToken() }
   let payload: BodyInit | undefined
   if (body?.form) {
     payload = body.form

@@ -25,6 +25,9 @@ HEAVY_MODULES = (
     "pypdf",
     "langchain_text_splitters",
     "langchain_core",
+    # Spec 04, AC10: the provider packages load only when the first chat turn builds the chain.
+    "langchain_groq",
+    "langchain_google_genai",
     "spacy",
     "presidio_analyzer",
     "langgraph",

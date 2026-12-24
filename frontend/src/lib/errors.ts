@@ -1,13 +1,34 @@
+import { ChatLimitError } from '@/api/chat'
 import { ApiError, RateLimitError } from '@/api/client'
 
 const GENERIC = 'Something went wrong. Please try again.'
 
+/** "1 minute" or "N minutes", rounded up, for a Retry-After wait. */
+function waitText(seconds: number): string {
+  const minutes = Math.ceil(seconds / 60)
+  return minutes === 1 ? '1 minute' : `${minutes} minutes`
+}
+
+/** The words for the ADR-0018 budget refusal; the same text as the server's error event. */
+export const CHAT_BUDGET_MESSAGE = "The demo's daily AI budget is used up; try again tomorrow."
+
+/**
+ * Why a chat message wasn't answered. Limits say how long to wait; anything else (a 404, an
+ * error event, a broken stream) gets one generic message, with a retry next to it.
+ */
+export function chatErrorMessage(error: unknown): string {
+  if (error instanceof ChatLimitError) {
+    return error.code === 'budget_exhausted'
+      ? CHAT_BUDGET_MESSAGE
+      : `You've sent a lot of messages. Try again in ${waitText(error.retryAfterSeconds)}.`
+  }
+  return GENERIC
+}
+
 /** The text a visitor sees for a failed request: what to do, not what broke. */
 export function errorMessage(error: unknown): string {
   if (error instanceof RateLimitError) {
-    const minutes = Math.ceil(error.retryAfterSeconds / 60)
-    const wait = minutes === 1 ? '1 minute' : `${minutes} minutes`
-    return `Too many demo sessions from your network. Try again in ${wait}.`
+    return `Too many demo sessions from your network. Try again in ${waitText(error.retryAfterSeconds)}.`
   }
   return GENERIC
 }
@@ -24,8 +45,14 @@ export function uploadErrorMessage(error: unknown): string {
   return (error instanceof ApiError && UPLOAD_MESSAGES[error.status]) || GENERIC
 }
 
-/** One message for every wrong tenant, email or password, so it never says which was wrong. */
+/**
+ * One message for every wrong tenant, email or password, so it never says which was wrong.
+ * Too many attempts (R43) says how long to wait instead (R49).
+ */
 export function adminLoginErrorMessage(error: unknown): string {
+  if (error instanceof RateLimitError) {
+    return `Too many sign-in attempts. Try again in ${waitText(error.retryAfterSeconds)}.`
+  }
   return error instanceof ApiError && error.status === 401
     ? 'Sign-in failed. Check your details and try again.'
     : GENERIC

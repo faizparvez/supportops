@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-28
+- **Revised:** 2026-12-22 (M3, spec 04): no `init_chat_model` and no `langchain` package. `llm/factory.py` builds `ChatGroq` and `ChatGoogleGenerativeAI` directly (provider packages imported inside the function), wraps each in a `BudgetedModel` (a `Runnable` that reserves in that model's daily pool, streams, and settles or releases), and joins the wrappers with `.with_fallbacks()`. A full pool raises before any request, so the chain skips to the next model; a provider error after the first chunk is not retried. `get_model(role)` keeps the interface this ADR chose.
 
 ## Context
 

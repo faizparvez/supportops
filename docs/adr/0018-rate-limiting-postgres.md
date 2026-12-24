@@ -4,6 +4,7 @@
 - **Date:** 2026-11-28
 - **Revised:** 2026-11-28 (verification review: the daily budget is now token-based and counted per LLM call)
 - **Revised:** 2026-12-20 (M1: the per-IP demo-customer cap is counted on `users` rows by a keyed `ip_hash`, not in `rate_counters`, which stays planned for the general limits.)
+- **Revised:** 2026-12-22 (M3, spec 04): `rate_counters` is built. M3's scopes: a global daily pool per model (`llm_model_day`: tokens and requests, 0.8 headroom on provider limits), the per-IP chat limit (`chat_ip_hour` 10, `chat_ip_day` 20), and the login limit (`login_ip` 10 and `login_account` 20 failures per 15 minutes, counted before Argon2, a success gives its count back), plus a per-customer cap of 20 conversations counted on `conversations` rows. Request counts are kept on failure: a call that fails after reserving releases its tokens but not its request, because the provider counted it too. There is no per-tenant cap. The per-demo-user and per-minute scopes come with M6's request limits; until then a per-minute 429 is a provider error that falls through the chain.
 
 ## Context
 

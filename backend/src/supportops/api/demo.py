@@ -6,8 +6,7 @@ from datetime import UTC, datetime
 from fastapi import APIRouter, HTTPException, Request, Response
 
 from supportops.api.auth import AppSettings, Engine, UserInfo, start_session
-from supportops.config import Settings
-from supportops.demo.client_ip import client_ip, hash_ip
+from supportops.demo.client_ip import hashed_client_ip
 from supportops.demo.login import (
     DemoCapReached,
     SeedDataMissing,
@@ -17,14 +16,6 @@ from supportops.demo.login import (
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/demo", tags=["demo"])
-
-
-def _hashed_client_ip(request: Request, settings: Settings) -> str:
-    """The only form in which an address leaves this module (R31)."""
-    if settings.ip_hash_secret is None:  # Settings always fills it in (R40)
-        raise RuntimeError("IP_HASH_SECRET is missing")
-    ip = client_ip(request, settings.trusted_proxy_count)
-    return hash_ip(ip, settings.ip_hash_secret.get_secret_value())
 
 
 def _seed_data_missing() -> HTTPException:
@@ -45,7 +36,7 @@ async def demo_customer(
     try:
         tenant, user = await create_demo_session_user(
             engine,
-            ip_hash=_hashed_client_ip(request, settings),
+            ip_hash=hashed_client_ip(request, settings),
             cap=settings.demo_customers_per_hour,
             now=now,
         )

@@ -1,6 +1,7 @@
 """Migrations run up, down and up again as the owner and create exactly the expected tables.
 
-M1 AC1, and spec 03 AC1: the ingestion tables and the pgvector extension.
+M1 AC1, spec 03 AC1 (the ingestion tables and the pgvector extension) and spec 04 AC1 (the
+conversation, message, LLM-call and rate-counter tables).
 """
 
 import psycopg
@@ -15,6 +16,7 @@ pytestmark = pytest.mark.integration
 
 M1_TABLES = {"tenants", "users", "orders", "order_items"}
 M2_TABLES = {"documents", "chunks", "jobs"}
+M3_TABLES = {"conversations", "messages", "llm_calls", "rate_counters"}
 
 
 def public_tables(database_url: SecretStr) -> set[str]:
@@ -32,6 +34,11 @@ def has_vector_extension(database_url: SecretStr) -> bool:
 # AC1 (a sync test on purpose: Alembic's env.py calls asyncio.run(), which can't nest in a loop)
 def test_upgrade_downgrade_upgrade(database_url: SecretStr, alembic_config: Config) -> None:
     command.upgrade(alembic_config, "head")
+    assert public_tables(database_url) == M1_TABLES | M2_TABLES | M3_TABLES | {"alembic_version"}
+
+    command.downgrade(alembic_config, "-1")
+    assert public_tables(database_url) == M1_TABLES | M2_TABLES | {"alembic_version"}
+
     command.downgrade(alembic_config, "-1")
     assert public_tables(database_url) == M1_TABLES | {"alembic_version"}
     assert has_vector_extension(database_url), "downgrade leaves the extension (spec 03, R1)"
@@ -40,5 +47,5 @@ def test_upgrade_downgrade_upgrade(database_url: SecretStr, alembic_config: Conf
     assert public_tables(database_url) == {"alembic_version"}
 
     command.upgrade(alembic_config, "head")
-    assert public_tables(database_url) == M1_TABLES | M2_TABLES | {"alembic_version"}
+    assert public_tables(database_url) == M1_TABLES | M2_TABLES | M3_TABLES | {"alembic_version"}
     assert has_vector_extension(database_url)

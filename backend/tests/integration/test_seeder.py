@@ -19,7 +19,13 @@ from supportops.db.repositories.orders import copy_orders, list_orders
 from supportops.db.repositories.tenants import get_tenant_by_slug
 from supportops.db.repositories.users import create_demo_customer, get_user_by_email
 from supportops.db.session import tenant_session, transaction
-from supportops.demo.constants import DEMO_ADMIN_EMAIL, SAMPLE_CUSTOMER_EMAIL, SEEDED_AT
+from supportops.demo.constants import (
+    DEMO_ADMIN_EMAIL,
+    SAMPLE_CUSTOMER_EMAIL,
+    SEEDED_AT,
+    STARTER_QUESTIONS,
+    SUPPORT_CONTACT,
+)
 from supportops.seed.__main__ import main
 from supportops.seed.data import PLANLOOM, VELOURA
 from supportops.seed.seeder import seed
@@ -136,3 +142,26 @@ def test_the_command_seeds_both_tenants(
     assert PASSWORD not in "".join(capsys.readouterr())
     assert snapshot(owner_conn, VELOURA.id)
     assert snapshot(owner_conn, PLANLOOM.id)
+
+
+# Spec 04, AC36 (R44: the chat reads both from tenants.settings; reseeding writes the same values)
+async def test_settings_hold_starter_questions_and_contact_after_reseed(
+    database_url: SecretStr, owner_conn: psycopg.Connection
+) -> None:
+    empty_database(owner_conn)
+    engine = build_engine(database_url.get_secret_value())
+    try:
+        seen = []
+        for _ in range(2):
+            await seed(engine, admin_password=PASSWORD, now=datetime.now(UTC))
+            async with transaction(engine) as session:
+                for tenant in (VELOURA, PLANLOOM):
+                    row = await get_tenant_by_slug(session, tenant.slug)
+                    assert row is not None
+                    assert row.settings[STARTER_QUESTIONS] == list(tenant.starter_questions)
+                    assert row.settings[SUPPORT_CONTACT] == tenant.support_contact
+                    seen.append((row.settings[STARTER_QUESTIONS], row.settings[SUPPORT_CONTACT]))
+    finally:
+        await engine.dispose()
+
+    assert seen[:2] == seen[2:]

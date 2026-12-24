@@ -1,0 +1,311 @@
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import type { UserInfo } from '@/api/auth'
+import { stubApi } from '@/test/api'
+import { renderApp } from '@/test/render'
+
+const CUSTOMER: UserInfo = {
+  role: 'customer',
+  tenant_name: 'Veloura Outfitters',
+  is_demo: true,
+  expires_at: '2026-03-02T12:00:00Z',
+  can_upload: false,
+}
+
+const STARTERS = [
+  'How long do I have to return an item?',
+  'How long does delivery take?',
+  'Do gift cards expire?',
+]
+const STARTED = { id: 'conv-1', starter_questions: STARTERS }
+const SEND = 'POST /chat/conv-1/messages'
+const ABSTAIN =
+  "I couldn't find this in Veloura Outfitters' documents. Would you like me to connect you with a person?"
+
+/** One SSE event as sse-starlette writes it. */
+const event = (name: string, data: object) => `event: ${name}\r\ndata: ${JSON.stringify(data)}\r\n\r\n`
+
+/** A response body the test writes to piece by piece, as the network would deliver it. */
+function controlledStream() {
+  let controller!: ReadableStreamDefaultController<Uint8Array>
+  const stream = new ReadableStream<Uint8Array>({
+    start(c) {
+      controller = c
+    },
+  })
+  const encoder = new TextEncoder()
+  return {
+    response: () => new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } }),
+    push: async (text: string) => {
+      await act(async () => {
+        controller.enqueue(encoder.encode(text))
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+    },
+    close: async () => {
+      await act(async () => {
+        controller.close()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+    },
+  }
+}
+
+/** A whole stream in one response, split mid-line to prove the parser joins pieces. */
+function streamOf(...events: string[]) {
+  const body = events.join('')
+  const middle = Math.floor(body.length / 2)
+  const encoder = new TextEncoder()
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(body.slice(0, middle)))
+        controller.enqueue(encoder.encode(body.slice(middle)))
+        controller.close()
+      },
+    }),
+    { headers: { 'Content-Type': 'text/event-stream' } },
+  )
+}
+
+const signedIn = {
+  'GET /auth/me': () => Response.json(CUSTOMER),
+  'POST /conversations': () => Response.json(STARTED, { status: 201 }),
+}
+
+const answered = (...tokens: string[]) =>
+  streamOf(
+    ...tokens.map((text) => event('token', { text })),
+    event('citation', {
+      label: 1,
+      chunk_id: 'chunk-1',
+      document_id: 'doc-1',
+      title: 'Returns and refunds',
+      excerpt: 'Returns are accepted within 30 days of delivery.',
+    }),
+    event('suggestions', { items: STARTERS, human_offer: null }),
+    event('done', { message_id: 'msg-1', abstained: false, reason: null }),
+  )
+
+const input = () => screen.getByRole('textbox', { name: 'Your question' })
+
+async function ask(question: string) {
+  fireEvent.click(await screen.findByRole('button', { name: question }))
+}
+
+function sentBodies(): unknown[] {
+  return vi
+    .mocked(fetch)
+    .mock.calls.filter(([url, init]) => String(url).startsWith('/chat/') && init?.method === 'POST')
+    .map(([, init]) => JSON.parse(String(init?.body)))
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+describe('ChatPage', () => {
+  it('creates one conversation, even under StrictMode, and shows the starter questions', async () => {
+    const calls = stubApi(signedIn)
+    renderApp('/app/chat', undefined, { strict: true })
+
+    for (const question of STARTERS) {
+      expect(await screen.findByRole('button', { name: question })).toBeInTheDocument()
+    }
+    expect(calls.filter((call) => call === 'POST /conversations')).toHaveLength(1)
+  })
+
+  it('streams tokens in order with a status, and shows chips only after done', async () => {
+    const sse = controlledStream()
+    stubApi({ ...signedIn, [SEND]: sse.response })
+    renderApp('/app/chat')
+
+    await ask(STARTERS[0])
+    await waitFor(() => expect(sentBodies()).toEqual([{ content: STARTERS[0] }]))
+
+    // The first event arrives split in the middle of its second line.
+    await sse.push('event: token\r\ndata: {"text":"Returns are "}\r\n\r\nevent: tok')
+    expect(await screen.findByText('Returns are')).toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('Checking sources...')
+    expect(input()).toBeDisabled()
+
+    await sse.push('en\r\ndata: {"text":"within 30 days [1]."}\r\n\r\n')
+    expect(screen.getByText('Returns are within 30 days [1].')).toBeInTheDocument()
+
+    await sse.push(
+      event('citation', {
+        label: 1,
+        chunk_id: 'chunk-1',
+        document_id: 'doc-1',
+        title: 'Returns and refunds',
+        excerpt: 'Returns are accepted within 30 days of delivery.',
+      }),
+    )
+    expect(screen.queryByRole('button', { name: /Returns and refunds/ })).not.toBeInTheDocument()
+
+    await sse.push(event('suggestions', { items: STARTERS, human_offer: null }))
+    await sse.push(event('done', { message_id: 'msg-1', abstained: false, reason: null }))
+    await sse.close()
+
+    const chip = await screen.findByRole('button', { name: /Returns and refunds/ })
+    expect(chip).toHaveAccessibleDescription('Returns are accepted within 30 days of delivery.')
+    expect(screen.queryByText('Checking sources...')).not.toBeInTheDocument()
+    expect(input()).toBeEnabled()
+    expect(screen.queryByRole('button', { name: 'Talk to a person' })).not.toBeInTheDocument()
+  })
+
+  it('sends a typed question with the CSRF token', async () => {
+    stubApi({ ...signedIn, [SEND]: () => answered('Within 30 days [1].') })
+    renderApp('/app/chat')
+    await screen.findByRole('button', { name: STARTERS[0] })
+
+    fireEvent.change(input(), { target: { value: 'Can I return shoes?' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+
+    await screen.findByRole('button', { name: /Returns and refunds/ })
+    const send = vi.mocked(fetch).mock.calls.find(([url]) => url === '/chat/conv-1/messages')
+    expect(new Headers(send?.[1]?.headers).get('X-CSRF-Token')).toBe('token')
+    expect(sentBodies()).toEqual([{ content: 'Can I return shoes?' }])
+  })
+
+  it('shows the wait from Retry-After when the visitor is over the message limit', async () => {
+    stubApi({
+      ...signedIn,
+      [SEND]: () =>
+        Response.json(
+          { detail: 'Too many messages' },
+          { status: 429, headers: { 'Retry-After': '1800' } },
+        ),
+    })
+    renderApp('/app/chat')
+
+    await ask(STARTERS[0])
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      "You've sent a lot of messages. Try again in 30 minutes.",
+    )
+  })
+
+  it('says when the demo budget is used up', async () => {
+    stubApi({
+      ...signedIn,
+      [SEND]: () =>
+        Response.json(
+          { detail: 'budget_exhausted' },
+          { status: 429, headers: { 'Retry-After': '3600' } },
+        ),
+    })
+    renderApp('/app/chat')
+
+    await ask(STARTERS[0])
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      "The demo's daily AI budget is used up; try again tomorrow.",
+    )
+  })
+
+  it('shows a generic error with a retry for an error event', async () => {
+    let sends = 0
+    stubApi({
+      ...signedIn,
+      [SEND]: () =>
+        ++sends === 1
+          ? streamOf(
+              event('token', { text: 'Returns ' }),
+              event('error', { code: 'provider_error', message: 'unavailable' }),
+            )
+          : answered('Within 30 days [1].'),
+    })
+    renderApp('/app/chat')
+
+    await ask(STARTERS[0])
+    expect(await screen.findByRole('alert')).toHaveTextContent('Something went wrong')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+
+    expect(await screen.findByText('Within 30 days [1].')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(sentBodies()).toEqual([{ content: STARTERS[0] }, { content: STARTERS[0] }])
+  })
+
+  it('says when the budget ran out during the turn', async () => {
+    stubApi({
+      ...signedIn,
+      [SEND]: () =>
+        streamOf(event('error', { code: 'budget_exhausted', message: 'budget text' })),
+    })
+    renderApp('/app/chat')
+
+    await ask(STARTERS[0])
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      "The demo's daily AI budget is used up; try again tomorrow.",
+    )
+  })
+
+  it('shows a generic error when the stream ends without done', async () => {
+    stubApi({ ...signedIn, [SEND]: () => streamOf(event('token', { text: 'Returns ' })) })
+    renderApp('/app/chat')
+
+    await ask(STARTERS[0])
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Something went wrong')
+  })
+
+  it('shows answer text as text, never as HTML', async () => {
+    stubApi({ ...signedIn, [SEND]: () => answered('<b>bold</b> [1]') })
+    renderApp('/app/chat')
+
+    await ask(STARTERS[0])
+
+    expect(await screen.findByText('<b>bold</b> [1]')).toBeInTheDocument()
+    expect(document.querySelector('b')).toBeNull()
+  })
+
+  it('replaces the streamed text on a replace event', async () => {
+    stubApi({
+      ...signedIn,
+      [SEND]: () =>
+        streamOf(
+          event('token', { text: 'Returns take 30 days [7].' }),
+          event('replace', { text: ABSTAIN, reason: 'citation_check' }),
+          event('suggestions', {
+            items: STARTERS,
+            human_offer: { label: 'Talk to a person', contact: 'help@veloura.example' },
+          }),
+          event('done', { message_id: 'msg-1', abstained: true, reason: 'citation_check' }),
+        ),
+    })
+    renderApp('/app/chat')
+
+    await ask(STARTERS[0])
+
+    expect(await screen.findByText(ABSTAIN)).toBeInTheDocument()
+    expect(screen.queryByText('Returns take 30 days [7].')).not.toBeInTheDocument()
+  })
+
+  it('offers a person on an abstained answer and shows the contact without a request', async () => {
+    stubApi({
+      ...signedIn,
+      [SEND]: () =>
+        streamOf(
+          event('token', { text: ABSTAIN }),
+          event('suggestions', {
+            items: STARTERS,
+            human_offer: { label: 'Talk to a person', contact: 'help@veloura.example' },
+          }),
+          event('done', { message_id: 'msg-1', abstained: true, reason: 'low_score' }),
+        ),
+    })
+    renderApp('/app/chat')
+    await ask(STARTERS[0])
+    const offer = await screen.findByRole('button', { name: 'Talk to a person' })
+    const requests = vi.mocked(fetch).mock.calls.length
+
+    fireEvent.click(offer)
+
+    expect(await screen.findByText(/help@veloura\.example/)).toBeInTheDocument()
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls).toHaveLength(requests))
+  })
+})

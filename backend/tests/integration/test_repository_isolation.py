@@ -22,10 +22,13 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from support.leaks import LeakCounter
 from support.tenants import (
+    CHUNK_TEXT,
     FIXTURE_MODEL,
     SHARED_CONTENT,
     SHARED_EMAIL,
     SHARED_IP_HASH,
+    SHARED_LLM_MODEL,
+    SHARED_MESSAGE,
     SHARED_TITLE,
     JobBait,
     TwoTenants,
@@ -49,7 +52,12 @@ INSERTS = {
     "documents.create_document",
     "jobs.enqueue_job",
     "chunks.replace_chunks",
+    "conversations.create_conversation",
+    "messages.add_message",
+    "llm_calls.record_llm_call",
 }
+# The fixture's vector, as the list a caller passes to hybrid_search.
+FIXTURE_QUERY_VECTOR = [1.0] + [0.0] * 383
 
 
 def repository(name: str) -> Any:
@@ -267,6 +275,112 @@ async def probe_other_model_exists(
     return set(bait_of(world).expired.chunk_ids) if found else set()
 
 
+# ---------- Conversations, messages, LLM calls, search (spec 04, R55) ----------
+
+
+async def probe_count_conversations(
+    session: AsyncSession, world: TwoTenants, tenant_id: UUID
+) -> set[UUID]:
+    count = await repository("conversations").count_conversations(
+        session, tenant_id, customer_id=world.b1.id
+    )
+    return {world.b.conversation.id} if count else set()
+
+
+async def probe_create_conversation(
+    session: AsyncSession, world: TwoTenants, tenant_id: UUID
+) -> set[UUID]:
+    # For tenant B's customer: the composite foreign key refuses it under tenant A's ID, and
+    # RLS refuses it under tenant B's.
+    try:
+        async with session.begin_nested():
+            await repository("conversations").create_conversation(
+                session, tenant_id, customer_id=world.b1.id
+            )
+    except IntegrityError:
+        return set()
+    return set()  # a new row with a new ID; any change to tenant B shows up in the snapshot
+
+
+async def probe_get_conversation(
+    session: AsyncSession, world: TwoTenants, tenant_id: UUID
+) -> set[UUID]:
+    conversation = await repository("conversations").get_conversation(
+        session, tenant_id, world.b.conversation.id
+    )
+    return {conversation.id} if conversation else set()
+
+
+async def probe_touch_conversation(
+    session: AsyncSession, world: TwoTenants, tenant_id: UUID
+) -> set[UUID]:
+    await repository("conversations").touch_conversation(
+        session, tenant_id, world.b.conversation.id
+    )
+    return set()  # a changed updated_at shows up in the snapshot
+
+
+async def probe_add_message(session: AsyncSession, world: TwoTenants, tenant_id: UUID) -> set[UUID]:
+    try:
+        async with session.begin_nested():
+            await repository("messages").add_message(
+                session, tenant_id, world.b.conversation.id, role="user", content=SHARED_MESSAGE
+            )
+    except IntegrityError:
+        return set()  # the foreign key refused a tenant A message in tenant B's conversation
+    return set()
+
+
+async def probe_recent_messages(
+    session: AsyncSession, world: TwoTenants, tenant_id: UUID
+) -> set[UUID]:
+    rows = await repository("messages").recent_messages(
+        session, tenant_id, world.b.conversation.id, limit=10
+    )
+    return {row.id for row in rows}
+
+
+async def probe_record_llm_call(
+    session: AsyncSession, world: TwoTenants, tenant_id: UUID
+) -> set[UUID]:
+    try:
+        async with session.begin_nested():
+            await repository("llm_calls").record_llm_call(
+                session,
+                tenant_id,
+                conversation_id=world.b.conversation.id,
+                role="answer",
+                provider="groq",
+                model=SHARED_LLM_MODEL,
+                prompt_tokens=1200,
+                completion_tokens=80,
+                usage_reported=True,
+                latency_ms=900,
+                fallback_used=False,
+                status="ok",
+            )
+    except IntegrityError:
+        return set()
+    return set()
+
+
+async def probe_hybrid_search(
+    session: AsyncSession, world: TwoTenants, tenant_id: UUID
+) -> set[UUID]:
+    # Both tenants' chunks have the same text and vector, so only the tenant filter separates them.
+    hits = await repository("search").hybrid_search(
+        session,
+        tenant_id,
+        CHUNK_TEXT,
+        FIXTURE_QUERY_VECTOR,
+        5,
+        rrf_k=60,
+        ef_search=100,
+        model_id=FIXTURE_MODEL,
+    )
+    return {hit.chunk_id for hit in hits}
+
+
 PROBES: dict[str, Probe] = {
     "users.get_user": probe_get_user,
     "users.get_user_by_email": probe_get_user_by_email,
@@ -288,6 +402,14 @@ PROBES: dict[str, Probe] = {
     "jobs.fence_job": probe_fence_job,
     "chunks.replace_chunks": probe_replace_chunks,
     "chunks.other_model_exists": probe_other_model_exists,
+    "conversations.count_conversations": probe_count_conversations,
+    "conversations.create_conversation": probe_create_conversation,
+    "conversations.get_conversation": probe_get_conversation,
+    "conversations.touch_conversation": probe_touch_conversation,
+    "messages.add_message": probe_add_message,
+    "messages.recent_messages": probe_recent_messages,
+    "llm_calls.record_llm_call": probe_record_llm_call,
+    "search.hybrid_search": probe_hybrid_search,
 }
 each_probe = pytest.mark.parametrize("name", sorted(PROBES))
 
@@ -311,7 +433,8 @@ def test_every_repository_function_has_a_probe() -> None:
 # R13
 def test_signatures_take_the_tenant_and_order_functions_the_customer() -> None:
     functions = {k: f for k, f in repository_functions().items() if k not in TENANT_LOOKUPS}
-    for module in ("users", "orders", "documents", "jobs", "chunks"):
+    modules = ("users", "orders", "documents", "jobs", "chunks")
+    for module in (*modules, "conversations", "messages", "llm_calls", "search"):
         assert any(name.startswith(f"{module}.") for name in functions), module
 
     for name, function in functions.items():

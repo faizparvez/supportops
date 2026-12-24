@@ -1,3 +1,4 @@
+import json
 import logging
 from pathlib import Path
 from typing import Any
@@ -7,6 +8,8 @@ from pydantic import ValidationError
 
 from support.settings import TEST_IP_HASH_SECRET, TEST_JWT_SECRET
 from supportops.config import Settings
+from supportops.retrieval.embedder import INDEX_MODEL_ID
+from supportops.retrieval.reranker import RERANK_MODEL_ID
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SPIKE_VARS = ("SPIKE_ENABLED", "RERANKER_ENABLED", "MODELS_DIR", "ONNX_THREADS")
@@ -35,12 +38,46 @@ M2_VARS = (
     "CHUNK_SIZE_CHARS",
     "CHUNK_OVERLAP_CHARS",
 )
+M3_VARS = (
+    "RETRIEVAL_CANDIDATES",
+    "RETRIEVAL_TOP_K",
+    "RRF_K",
+    "HNSW_EF_SEARCH",
+    "ABSTAIN_MIN_RERANK_SCORE",
+    "ABSTAIN_MIN_COSINE",
+    "GROQ_API_KEY",
+    "GOOGLE_API_KEY",
+    "GROQ_ANSWER_MODELS",
+    "GEMINI_ANSWER_MODEL",
+    "LLM_ANSWER_MAX_TOKENS",
+    "LLM_PROMPT_MAX_TOKENS",
+    "CHAT_HISTORY_MAX_TOKENS",
+    "LLM_ANSWER_TEMPERATURE",
+    "LLM_REQUEST_TIMEOUT_SECONDS",
+    "GROQ_REASONING_EFFORT",
+    "LLM_BUDGET_HEADROOM",
+    "GROQ_DAILY_TOKEN_LIMIT",
+    "GROQ_DAILY_REQUEST_LIMIT",
+    "GROQ_MINUTE_TOKEN_LIMIT",
+    "GROQ_MINUTE_REQUEST_LIMIT",
+    "GEMINI_DAILY_REQUEST_LIMIT",
+    "GEMINI_MINUTE_REQUEST_LIMIT",
+    "GEMINI_MINUTE_TOKEN_LIMIT",
+    "GEMINI_DAILY_TOKEN_CAP",
+    "CHAT_MAX_MESSAGE_CHARS",
+    "CHAT_MESSAGES_PER_IP_PER_HOUR",
+    "CHAT_MESSAGES_PER_IP_PER_DAY",
+    "CHAT_MAX_CONVERSATIONS_PER_CUSTOMER",
+    "LOGIN_WINDOW_MINUTES",
+    "LOGIN_FAILURES_PER_IP",
+    "LOGIN_FAILURES_PER_ACCOUNT",
+)
 SECRETS = {"jwt_secret": TEST_JWT_SECRET, "ip_hash_secret": TEST_IP_HASH_SECRET}
 
 
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in (*SPIKE_VARS, *M1_VARS, *M2_VARS, "GIT_SHA"):
+    for name in (*SPIKE_VARS, *M1_VARS, *M2_VARS, *M3_VARS, "GIT_SHA"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -360,3 +397,241 @@ def test_env_example_recommends_a_long_poll_in_production() -> None:
     text = (REPO_ROOT / ".env.example").read_text(encoding="utf-8")
 
     assert "600" in text.split("WORKER_POLL_SECONDS=")[0].rsplit("\n\n", 1)[-1]
+
+
+# ---------- M3 settings (spec 04: R8-R12, R19, R21, R26, R30, R33, R39, R40, R43, D4) ----------
+
+
+def test_m3_retrieval_defaults() -> None:
+    settings = bare_settings()
+
+    assert settings.retrieval_candidates == 20
+    assert settings.retrieval_top_k == 5
+    assert settings.rrf_k == 60
+    assert settings.hnsw_ef_search == 100
+    assert settings.abstain_min_rerank_score == -5.131
+    assert settings.abstain_min_cosine == 0.6254
+
+
+def latest_deterministic_result() -> Path:
+    """The newest committed deterministic result; LLM-suite files (*-llm.json) are skipped."""
+    results = sorted(
+        path
+        for path in (REPO_ROOT / "docs" / "eval" / "results").glob("*.json")
+        if not path.name.endswith("-llm.json")
+    )
+    return results[-1]
+
+
+# AC25 (R33: the defaults sit inside the gap the committed baseline found, for these models)
+def test_abstain_defaults_lie_inside_the_committed_baseline_gap() -> None:
+    """Any threshold strictly inside the gap makes the same decisions on the golden set. The
+    exact midpoint isn't pinned: the cosine edges move by about 0.015 between runs, because the
+    HNSW index is approximate."""
+    from eval.metrics import SweepRow, threshold_gap
+
+    latest = json.loads(latest_deterministic_result().read_text(encoding="utf-8"))
+    settings = bare_settings()
+
+    assert latest["suite"] == "deterministic"
+    for scorer, default in (
+        ("rerank", settings.abstain_min_rerank_score),
+        ("cosine", settings.abstain_min_cosine),
+    ):
+        threshold = latest["thresholds"][scorer]
+        # gap_low: the highest unanswerable top score the threshold can still catch within the
+        # 10% false-abstention limit (for cosine, not the hardest unanswerable question: a
+        # near-miss scores higher). gap_high: the lowest answerable top score above gap_low.
+        low, high = threshold["gap_low"], threshold["gap_high"]
+        assert low is None or low < default, f"{scorer}: {default} is not above {low}"
+        assert default < high, f"{scorer}: {default} is not below {high}"
+        assert threshold["false_rate"] <= 0.10
+        assert threshold["scorer"] == scorer
+        assert threshold["embedder"] == INDEX_MODEL_ID
+        assert threshold["reranker"] == RERANK_MODEL_ID
+        rows = [
+            SweepRow(row["threshold"], row["recall"], row["false_rate"])
+            for row in latest["sweeps"][scorer]
+        ]
+        gap = threshold_gap(rows)
+        assert (gap.low, gap.high, gap.false_rate) == (low, high, threshold["false_rate"])
+
+
+def test_threshold_references_name_the_latest_deterministic_result() -> None:
+    name = latest_deterministic_result().name
+
+    for path in ("backend/src/supportops/config.py", ".env.example", "docs/eval/README.md"):
+        assert name in (REPO_ROOT / path).read_text(encoding="utf-8"), path
+
+
+def test_m3_llm_defaults() -> None:
+    settings = bare_settings()
+
+    assert settings.groq_api_key is None
+    assert settings.google_api_key is None
+    assert settings.groq_answer_models == [
+        "openai/gpt-oss-120b",
+        "qwen/qwen3.8-27b",
+        "openai/gpt-oss-20b",
+    ]
+    assert settings.gemini_answer_model == "gemini-3.5-flash-lite"
+    assert settings.llm_answer_max_tokens == 800
+    assert settings.llm_prompt_max_tokens == 3000
+    assert settings.chat_history_max_tokens == 500
+    assert settings.llm_answer_temperature == 0.2
+    assert settings.llm_request_timeout_seconds == 30
+    assert settings.groq_reasoning_effort == "low"
+    assert settings.llm_budget_headroom == 0.8
+
+
+def test_m3_provider_limit_defaults() -> None:
+    settings = bare_settings()
+
+    assert (settings.groq_daily_token_limit, settings.groq_daily_request_limit) == (200000, 100)
+    assert (settings.groq_minute_token_limit, settings.groq_minute_request_limit) == (8000, 10)
+    assert settings.gemini_daily_request_limit == 500
+    assert settings.gemini_minute_request_limit == 15
+    assert settings.gemini_minute_token_limit == 250000
+    assert settings.gemini_daily_token_cap == 1000000
+
+
+def test_m3_request_limit_defaults() -> None:
+    settings = bare_settings()
+
+    assert settings.chat_max_message_chars == 1000
+    assert settings.chat_messages_per_ip_per_hour == 10
+    assert settings.chat_messages_per_ip_per_day == 20
+    assert settings.chat_max_conversations_per_customer == 20
+    assert settings.login_window_minutes == 15
+    assert settings.login_failures_per_ip == 10
+    assert settings.login_failures_per_account == 20
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("retrieval_candidates", 4),
+        ("retrieval_candidates", 101),
+        ("retrieval_top_k", 0),
+        ("retrieval_top_k", 6),
+        ("rrf_k", 0),
+        ("hnsw_ef_search", 0),
+        ("hnsw_ef_search", 1001),
+        ("abstain_min_cosine", -1.01),
+        ("abstain_min_cosine", 1.01),
+        ("llm_answer_max_tokens", 49),
+        ("llm_prompt_max_tokens", 499),
+        ("chat_history_max_tokens", -1),
+        ("llm_answer_temperature", -0.1),
+        ("llm_answer_temperature", 2.1),
+        ("llm_request_timeout_seconds", 0),
+        ("llm_budget_headroom", 0),
+        ("llm_budget_headroom", 1.01),
+        ("chat_max_message_chars", 0),
+        ("chat_max_message_chars", 4001),
+        ("chat_messages_per_ip_per_hour", 0),
+        ("chat_messages_per_ip_per_day", 0),
+        ("chat_max_conversations_per_customer", 0),
+        ("login_window_minutes", 0),
+        ("login_window_minutes", 1441),
+        ("login_failures_per_ip", 0),
+        ("login_failures_per_account", 0),
+    ],
+)
+def test_m3_settings_reject_values_out_of_bounds(field: str, value: float) -> None:
+    with pytest.raises(ValidationError, match=field):
+        bare_settings(**{field: value})
+
+
+def test_m3_bounds_are_accepted() -> None:
+    settings = bare_settings(
+        retrieval_candidates=5,
+        retrieval_top_k=5,
+        hnsw_ef_search=5,
+        llm_budget_headroom=1,
+        chat_max_message_chars=4000,
+        login_window_minutes=1440,
+    )
+
+    assert settings.retrieval_candidates == settings.retrieval_top_k == 5
+
+
+def test_reasoning_effort_must_be_a_known_value() -> None:
+    with pytest.raises(ValidationError, match="groq_reasoning_effort"):
+        bare_settings(groq_reasoning_effort="extreme")
+
+
+def test_top_k_can_never_exceed_candidates() -> None:
+    """The bounds alone keep RETRIEVAL_TOP_K <= RETRIEVAL_CANDIDATES; the validator is a guard."""
+    top_k = Settings.model_fields["retrieval_top_k"].metadata
+    candidates = Settings.model_fields["retrieval_candidates"].metadata
+    top_k_max = next(m.le for m in top_k if getattr(m, "le", None) is not None)
+    candidates_min = next(m.ge for m in candidates if getattr(m, "ge", None) is not None)
+
+    assert top_k_max <= candidates_min
+
+
+def test_ef_search_must_cover_the_candidates() -> None:
+    """R8: HNSW can't return more rows than ef_search, so it must be at least the top-N."""
+    with pytest.raises(ValidationError, match="HNSW_EF_SEARCH"):
+        bare_settings(retrieval_candidates=20, hnsw_ef_search=19)
+
+    assert bare_settings(retrieval_candidates=20, hnsw_ef_search=20).hnsw_ef_search == 20
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("a/one,b/two", ["a/one", "b/two"]),
+        (" a/one , b/two ,", ["a/one", "b/two"]),
+        ('["not","json"]', ['["not"', '"json"]']),  # split on commas, never JSON-parsed
+    ],
+)
+def test_groq_answer_models_split_on_commas(
+    monkeypatch: pytest.MonkeyPatch, raw: str, expected: list[str]
+) -> None:
+    monkeypatch.setenv("GROQ_ANSWER_MODELS", raw)
+
+    assert bare_settings().groq_answer_models == expected
+
+
+@pytest.mark.parametrize("raw", ["", " , ,"])
+def test_groq_answer_models_must_not_be_empty(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
+    monkeypatch.setenv("GROQ_ANSWER_MODELS", raw)
+
+    with pytest.raises(ValidationError, match="GROQ_ANSWER_MODELS"):
+        bare_settings()
+
+
+def test_blank_provider_keys_mean_not_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GROQ_API_KEY", "")
+    monkeypatch.setenv("GOOGLE_API_KEY", "")
+
+    settings = bare_settings()
+
+    assert (settings.groq_api_key, settings.google_api_key) == (None, None)
+
+
+def test_provider_keys_are_hidden_from_reprs(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GROQ_API_KEY", "gsk-canary")
+    monkeypatch.setenv("GOOGLE_API_KEY", "google-canary")
+
+    settings = bare_settings()
+
+    assert settings.groq_api_key is not None
+    assert settings.groq_api_key.get_secret_value() == "gsk-canary"
+    assert "canary" not in repr(settings)
+
+
+@pytest.mark.parametrize("name", M3_VARS)
+def test_m3_variable_documented_in_env_example(name: str) -> None:
+    text = (REPO_ROOT / ".env.example").read_text(encoding="utf-8")
+
+    assert f"\n{name}=" in text
+
+
+def test_env_example_names_where_the_provider_limits_come_from() -> None:
+    text = (REPO_ROOT / ".env.example").read_text(encoding="utf-8")
+
+    for source in ("console.groq.com", "AI Studio", "our own cap"):
+        assert source in text

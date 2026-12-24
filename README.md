@@ -7,7 +7,7 @@ A multi-tenant AI customer-support platform (portfolio demo). Businesses upload 
 - Roadmap: [`docs/02-roadmap.md`](docs/02-roadmap.md)
 - Decisions (ADRs): [`docs/adr/`](docs/adr/README.md)
 
-**Status:** M2 (document ingestion). Enter the Veloura Outfitters demo with one click, as a customer with a private copy of the sample orders or as an admin who sees the store's indexed policy documents. The upload admin can sign in with a password and upload Markdown or PDF files. Nothing is hosted yet: the app runs locally and in CI until the Oracle deploy, which follows M2.
+**Status:** M3 (RAG chat). Enter the Veloura Outfitters demo with one click, as a customer with a private copy of the sample orders or as an admin who sees the store's indexed policy documents. Customers can ask policy questions in a chat that streams answers with citations to the store's documents, or says it couldn't find the answer and offers a person. The upload admin can sign in with a password and upload Markdown or PDF files. Nothing is hosted yet: the app runs locally and in CI until the Oracle deploy.
 
 ## Repository layout
 
@@ -100,6 +100,8 @@ In development the API doesn't run the ingestion worker (`WORKER_IN_PROCESS` is 
 
 Open <http://localhost:5173>. The Vite dev server forwards API paths to port 8000, so the browser sees a single origin, as it will in production (ADR-0024).
 
+The chat needs `GROQ_API_KEY` (and, for the fallback, `GOOGLE_API_KEY`) in `.env`; without a Groq key `POST /chat/...` answers 503. Open the chat from the orders page (`/app/chat`).
+
 Check the API with `curl localhost:8000/health`. It returns `{"status":"ok","db":"ok"}`. The `db` field is `"not_configured"` while `APP_DATABASE_URL` is blank, and `"error"` if the database can't be reached within ~5 s.
 
 ## Test and lint
@@ -117,6 +119,20 @@ venv/Scripts/python -m ruff check .              # lint   (add --fix to autofix)
 venv/Scripts/python -m ruff format .             # format
 venv/Scripts/python -m mypy                      # types (strict)
 cd frontend && npm run lint && npm run typecheck && npm test
+```
+
+**Eval** (`eval/README.md`):
+
+```bash
+# Eval. The deterministic suite (no LLM, runs in CI) RESETS THE TEST DATABASE: never run it
+# at the same time as pytest. Needs the TEST_ URLs and the models (download_models.sh).
+venv/Scripts/python -m eval.run --suite deterministic
+# The LLM suite: real provider calls, local only (refuses when CI is set). Uses the dev
+# database, so it shares the demo's daily model pools; seed and drain first.
+venv/Scripts/python -m eval.run --suite llm --ids ret-001,ret-002,una-001
+
+# Live check of every configured answer model (local only, never in CI): one tiny call each.
+venv/Scripts/python scripts/smoke_llm_chain.py
 ```
 
 **Integration tests** (`backend/tests/integration/`) need a real Postgres. They run when `TEST_DATABASE_URL` and `TEST_APP_DATABASE_URL` are set. Point both at the Neon **`test`** branch, never `dev`, because the tests migrate down and up and empty the tables. Without them they are skipped. CI always runs them, against a `pgvector/pgvector:pg17` service container, plus a few that need a superuser. CI also counts rows that crossed a tenant boundary and fails unless the count is 0.
