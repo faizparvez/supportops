@@ -51,20 +51,37 @@ CORS_ORIGINS='[]'
 """
 
 # Logs where it ran and what it was asked, then answers like docker would for the script's calls.
+# The SHA of the running app container is kept in $STUB_RUNNING: only a successful
+# `compose up -d app` changes it, so a failed `up` leaves the old container running, as on a VM.
+#   STUB_PULL_EXIT        exit code of `docker pull`
+#   STUB_UP_FAIL_SHA      `compose up -d app` fails when .env names this SHA
+#   STUB_UNHEALTHY_SHA    the health probe fails while this SHA runs
+#   STUB_WRONG_IMAGE_SHA  `inspect` reports a different image while this SHA runs
+#   STUB_IMAGES           what `docker image ls` prints (space-separated)
 STUB_DOCKER = r"""#!/usr/bin/env bash
 here=$(pwd -W 2>/dev/null || pwd)
 printf '%s\tdocker %s\n' "$here" "$*" >> "$STUB_LOG"
 env_value() { sed -n "s/^$1=//p" "$DEPLOY_DIR/.env" | tail -n 1; }
+running() { cat "$STUB_RUNNING" 2>/dev/null || true; }
 case "$1" in
   pull) exit "${STUB_PULL_EXIT:-0}" ;;
   inspect)
-    echo "${STUB_IMAGE_OVERRIDE:-$(env_value IMAGE_REPO):$(env_value APP_SHA)}" ;;
+    sha=$(running)
+    if [ -n "${STUB_WRONG_IMAGE_SHA:-}" ] && [ "$sha" = "$STUB_WRONG_IMAGE_SHA" ]; then
+      echo "$(env_value IMAGE_REPO):wrong-image"
+    else
+      echo "$(env_value IMAGE_REPO):$sha"
+    fi ;;
   image)
     if [ "$2" = ls ]; then printf '%s\n' ${STUB_IMAGES:-}; fi ;;
   compose)
     case " $* " in
-      *" exec "*)
+      *" up -d app "*)
         sha=$(env_value APP_SHA)
+        if [ -n "${STUB_UP_FAIL_SHA:-}" ] && [ "$sha" = "$STUB_UP_FAIL_SHA" ]; then exit 1; fi
+        printf '%s' "$sha" > "$STUB_RUNNING" ;;
+      *" exec "*)
+        sha=$(running)
         if [ -n "${STUB_UNHEALTHY_SHA:-}" ] && [ "$sha" = "$STUB_UNHEALTHY_SHA" ]; then
           echo '{"status": "ok", "db": "error"}'; exit 1
         fi
@@ -122,6 +139,7 @@ class Deploy:
         self.bin_dir = self.root / "bin"
         self.app_env = self.root / "etc-supportops" / "app.env"
         self.log = self.root / "stub.log"
+        self.running = self.root / "stub-running-sha"
         for directory in (self.deploy_dir, self.home, self.bin_dir, self.app_env.parent):
             directory.mkdir(parents=True)
         for name, body in (("docker", STUB_DOCKER), ("curl", STUB_CURL)):
@@ -165,6 +183,7 @@ class Deploy:
                 "DEPLOY_DIR": self.deploy_dir.as_posix(),
                 "APP_ENV_FILE": self.app_env.as_posix(),
                 "STUB_LOG": self.log.as_posix(),
+                "STUB_RUNNING": self.running.as_posix(),
                 "HEALTH_TIMEOUT_SECONDS": "2",
                 "HEALTH_INTERVAL_SECONDS": "1",
             }
@@ -335,6 +354,41 @@ def test_missing_or_wrong_required_key_is_refused(deploy: Deploy, app_env: str) 
     assert_refused_before_docker(deploy.run(SHA_NEW))
 
 
+@pytest.mark.parametrize(
+    ("key", "line"),
+    [
+        ("GROQ_API_KEY", "GROQ_API_KEY='REPLACE_ME'"),
+        ("GOOGLE_API_KEY", "GOOGLE_API_KEY=REPLACE_ME"),
+        ("APP_DATABASE_URL", "APP_DATABASE_URL='postgresql+psycopg://u:p@REPLACE_ME_HOST/db'"),
+    ],
+    ids=["single-quoted", "unquoted", "inside-a-value"],
+)
+def test_value_still_holding_the_placeholder_is_refused(
+    deploy: Deploy, key: str, line: str
+) -> None:
+    # A forgotten chat key would deploy as healthy (/health doesn't call the LLM) and chat would
+    # fail for every visitor.
+    deploy.write_app_env(f"{VALID_APP_ENV}{line}\n")
+
+    run = deploy.run(SHA_NEW)
+
+    assert run.returncode == EXIT_REFUSED, run.output
+    assert run.calls == []
+    assert key in run.output
+    assert "u:p@" not in run.output  # key names only, never values
+
+
+def test_unfilled_committed_example_is_refused_naming_every_key(deploy: Deploy) -> None:
+    deploy.write_app_env(APP_ENV_EXAMPLE.read_text(encoding="utf-8"))
+
+    run = deploy.run(SHA_NEW)
+
+    assert run.returncode == EXIT_REFUSED, run.output
+    assert run.calls == []
+    for key in ("APP_DATABASE_URL", "JWT_SECRET", "IP_HASH_SECRET", "GROQ_API_KEY"):
+        assert key in run.output
+
+
 def test_missing_secrets_file_is_refused(deploy: Deploy) -> None:
     deploy.app_env.unlink()
 
@@ -442,6 +496,7 @@ def deployed_before(deploy: Deploy, current: str = SHA_OLD, previous: str = SHA_
     """A VM that already runs `current`, with `previous` recorded before it."""
     deploy.write_compose_env(app_sha=current)
     deploy.set_state(current=current, previous=previous)
+    deploy.running.write_bytes(current.encode())
 
 
 def compose_ups(run: Run) -> list[str]:
@@ -500,9 +555,10 @@ def test_unhealthy_new_sha_rolls_back_to_the_previous_one(deploy: Deploy) -> Non
 def test_wrong_running_image_rolls_back(deploy: Deploy) -> None:
     deployed_before(deploy)
 
-    run = deploy.run(SHA_NEW, env={"STUB_IMAGE_OVERRIDE": f"{IMAGE_REPO}:{SHA_OTHER}"})
+    run = deploy.run(SHA_NEW, env={"STUB_WRONG_IMAGE_SHA": SHA_NEW})
 
     assert run.returncode == EXIT_ROLLED_BACK, run.output
+    assert f"rolled back to {SHA_OLD}" in run.output
     assert compose_env_sha(deploy) == SHA_OLD
     assert deploy.state("current") == SHA_OLD
 
@@ -510,13 +566,29 @@ def test_wrong_running_image_rolls_back(deploy: Deploy) -> None:
 def test_rollback_that_is_unhealthy_too_exits_6(deploy: Deploy) -> None:
     deployed_before(deploy)
     # The new SHA answers health but runs the wrong image; the previous SHA is unhealthy.
-    env = {"STUB_IMAGE_OVERRIDE": f"{IMAGE_REPO}:wrong", "STUB_UNHEALTHY_SHA": SHA_OLD}
+    env = {"STUB_WRONG_IMAGE_SHA": SHA_NEW, "STUB_UNHEALTHY_SHA": SHA_OLD}
 
     run = deploy.run(SHA_NEW, env=env)
 
     assert run.returncode == EXIT_NOT_RECOVERED, run.output
     assert f"rollback to {SHA_OLD} also unhealthy" in run.output
     assert not any(" down" in c or " rm" in c for c in run.commands()), run.commands()
+    assert deploy.state("current") == SHA_OLD
+    assert deploy.state("previous") == SHA_OTHER
+
+
+def test_rollback_whose_compose_up_fails_exits_6_not_rolled_back(deploy: Deploy) -> None:
+    deployed_before(deploy)
+    # The new SHA answers health but runs the wrong image. The rollback's `compose up` fails, so
+    # the new container is still running and still healthy: health alone would call that a
+    # successful rollback.
+    env = {"STUB_WRONG_IMAGE_SHA": SHA_NEW, "STUB_UP_FAIL_SHA": SHA_OLD}
+
+    run = deploy.run(SHA_NEW, env=env)
+
+    assert run.returncode == EXIT_NOT_RECOVERED, run.output
+    assert "rolled back to" not in run.output
+    assert f"rollback to {SHA_OLD} also unhealthy" in run.output
     assert deploy.state("current") == SHA_OLD
     assert deploy.state("previous") == SHA_OTHER
 

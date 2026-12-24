@@ -148,7 +148,9 @@ check_compose_env() {
 }
 
 # The running API gets the app role only; the owner URL, test URLs and the seed password never
-# reach the VM's container (R14). Checked before any docker call.
+# reach the VM's container (R14). A value still holding the example's REPLACE_ME is refused
+# too: a forgotten chat key would pass /health (which never calls the LLM) and break every chat.
+# Checked before any docker call.
 check_secrets_file() {
   local key problems=()
   if [ ! -r "$APP_ENV_FILE" ]; then
@@ -159,6 +161,9 @@ check_secrets_file() {
     if [ "$key" = DATABASE_URL ] || [ "$key" = SEED_ADMIN_PASSWORD ] ||
       [[ $key =~ ^TEST_.*DATABASE_URL$ ]]; then
       problems+=("forbidden $key")
+    fi
+    if [[ ${PARSED[$key]} == *REPLACE_ME* ]]; then
+      problems+=("placeholder left in $(key_label "$key")")
     fi
   done
   for key in APP_DATABASE_URL JWT_SECRET IP_HASH_SECRET; do
@@ -311,10 +316,12 @@ main() {
     say "$SHA unhealthy or wrong image; rolling back to $rollback_to"
     set_app_sha "$rollback_to"
     start_app
-    if wait_healthy; then
+    # The image check too: if this `up` failed, the new container is still running and may well
+    # be healthy, and health alone would report a rollback that never happened.
+    if wait_healthy && running_image_is "$rollback_to"; then
       fail 5 "rolled back to $rollback_to"
     fi
-    fail 6 "rollback to $rollback_to also unhealthy"
+    fail 6 "rollback to $rollback_to also unhealthy or not running"
   fi
 
   # A redeploy of the current SHA keeps the older previous, so a rollback target remains.

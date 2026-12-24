@@ -229,8 +229,10 @@ Exit codes:
   2  bad or missing SHA
   3  .env or secrets file refused (prints offending/missing KEY NAMES only, never values)
   4  pull failed; nothing touched
-  5  new SHA unhealthy or wrong image; rolled back, previous SHA healthy ("rolled back to <prev>")
-  6  new SHA unhealthy and no previous SHA, or the rollback is unhealthy too; app left in place
+  5  new SHA unhealthy or wrong image; rolled back, previous SHA healthy and its image confirmed
+     running ("rolled back to <prev>")
+  6  new SHA unhealthy and no previous SHA, or the rollback is unhealthy or not running its
+     image; app left in place
   7  another deploy holds the lock
   8  app healthy and recorded, but `docker compose up -d caddy` failed
 ```
@@ -246,6 +248,7 @@ Functions:
   - The value is unquoted for `'…'` and `"…"`. Unquoted values have a ` #` inline comment cut off and are then trimmed.
   - Refused keys: `DATABASE_URL`, `^TEST_.*DATABASE_URL$`, `SEED_ADMIN_PASSWORD`.
   - Required: `APP_DATABASE_URL`, `JWT_SECRET` and `IP_HASH_SECRET` are non-empty, `TRUSTED_PROXY_COUNT` equals `1`, and `SPIKE_ENABLED` lower-cased equals `false`. The last occurrence of a key wins, as in Compose.
+  - Refused placeholder: any value that still contains `REPLACE_ME` (the placeholder in `deploy/app.env.example`), reported as `placeholder left in <KEY>` (amended during build). A forgotten `GROQ_API_KEY` would otherwise deploy as healthy, because `/health` never calls the LLM, and every chat would fail.
 - `set_app_sha`: writes `.env.tmp`, then `mv`.
 - `wait_healthy`
 - `running_image`
@@ -301,9 +304,11 @@ Each test builds a temp `DEPLOY_DIR` with a `.env`, an optional `state/`, and an
 
 - **`docker`:**
   - `pull` exits `$STUB_PULL_EXIT`.
-  - `compose … exec -T app …` prints `{"status":"ok","db":"ok"}` and exits 0, unless the SHA in `$DEPLOY_DIR/.env` equals `$STUB_UNHEALTHY_SHA`. In that case it prints `"db":"error"` and exits 1.
+  - It keeps the SHA of the running app container in `$STUB_RUNNING` (amended during build). Only a successful `compose … up -d app` changes it (to `APP_SHA` from `.env`), so a failed `up` leaves the old container running, as on the VM.
+  - `compose … up -d app` exits 1 when `APP_SHA` in `.env` equals `$STUB_UP_FAIL_SHA`.
+  - `compose … exec -T app …` prints `{"status":"ok","db":"ok"}` and exits 0, unless the running SHA equals `$STUB_UNHEALTHY_SHA`. In that case it prints `"db":"error"` and exits 1.
   - `compose … ps -q app` prints `stub-app`.
-  - `inspect` prints `${STUB_IMAGE_OVERRIDE:-$IMAGE_REPO:$APP_SHA}`.
+  - `inspect` prints `$IMAGE_REPO:<running SHA>`, or `$IMAGE_REPO:wrong-image` while the running SHA equals `$STUB_WRONG_IMAGE_SHA`.
   - `image ls` prints `$STUB_IMAGES`.
   - Everything else exits 0.
 - **`curl`:** exits 1. Any call is a test failure (the script must never use the public URL).
@@ -353,7 +358,7 @@ sequenceDiagram
 7. It sets `prev` from `state/current`, which is empty on the first deploy (a file that doesn't hold a valid SHA counts as empty). If the new SHA equals `prev`, it is a redeploy, and `previous` is left unchanged at step 10. A redeploy has **no rollback target**: rolling back to the SHA that just failed would only repeat the failure (amended during build).
 8. It writes `APP_SHA=<sha>` into `.env`, then runs `docker compose up -d app`. Compose recreates the container. A short gap is accepted (out of scope).
 9. It probes health every 3 s for up to 90 s, then checks the image. If either fails:
-   - **with `prev`:** it writes `APP_SHA=<prev>`, runs `compose up -d app`, and waits again (same timeout). Healthy: prints `rolled back to <prev>` and exits 5. Unhealthy: prints `rollback to <prev> also unhealthy` and exits 6. The state files are unchanged either way, so they still name the last good SHA.
+   - **with `prev`:** it writes `APP_SHA=<prev>`, runs `compose up -d app`, and waits again (same timeout). Healthy **and** running `$IMAGE_REPO:<prev>` (the same image check as the deploy; amended during build): prints `rolled back to <prev>` and exits 5. Otherwise it prints `rollback to <prev> also unhealthy or not running` and exits 6. The image check matters when the rollback's `compose up` fails: the new container keeps running, may answer health, and health alone would report a rollback that never happened. The state files are unchanged either way, so they still name the last good SHA.
    - **without `prev`, or when the new SHA equals `prev` (an unhealthy redeploy):** it exits 6 with no `down` or `rm`, so `docker compose logs app` shows why. It never prints "rolled back" for a restart of the same SHA.
 10. It writes `state/previous` (the old current, unless this was a redeploy) and `state/current` (the new SHA), each through a temp file and `mv`.
 11. It runs `docker compose up -d caddy`, which is idempotent and starts Caddy on the first deploy. If that fails, it exits 8 with no rollback, because the app is healthy.
@@ -369,10 +374,10 @@ A manual rollback (R25), from an `azureuser` login, is `sudo -u deploy bash /opt
 | Deploy settings unset | Job green with a warning | `::warning::Deploy skipped: not set: DEPLOY_HOST, …` (names only) |
 | Host key mismatch | Job red, nothing deployed | ssh's "Host key verification failed" (host masked) |
 | Bad SHA / no command / shell login attempt | Connection closes, exit 2 | `deploy: refused: expected a 40-character lowercase hex SHA` (the input is not echoed) |
-| Secrets file has a forbidden key or misses a required one | Job red (exit 3), site unchanged | `deploy: app.env refused: forbidden DATABASE_URL; missing TRUSTED_PROXY_COUNT=1` (key names only) |
+| Secrets file has a forbidden key, misses a required one, or still holds `REPLACE_ME` | Job red (exit 3), site unchanged | `deploy: app.env refused: forbidden DATABASE_URL; missing TRUSTED_PROXY_COUNT=1; placeholder left in GROQ_API_KEY` (key names only) |
 | Pull fails (package private, typo, network) | Job red (exit 4), site unchanged | `docker pull` error text and `deploy: pull failed, nothing changed` |
 | New image unhealthy or wrong image | Short outage, then the old version is back; job red (exit 5) | each probe's JSON or error, then `rolled back to <prev>` |
-| Rollback also unhealthy, or first deploy unhealthy | Site down; job red (exit 6) | `… also unhealthy` / `no previous SHA; app left for docker compose logs app` |
+| Rollback also unhealthy or not running its image (its `up` failed), or first deploy unhealthy | Site down or still on the new SHA; job red (exit 6) | `… also unhealthy or not running` / `no previous SHA; app left for docker compose logs app` |
 | Second deploy while one runs | Job red (exit 7) | `deploy: another deploy holds /opt/supportops/deploy.lock` |
 | Caddy won't start | App healthy but not public; job red (exit 8) | `docker compose up caddy` output |
 | Public check fails (DNS, TLS) | Job red, no rollback | HTTP code and body per try |
