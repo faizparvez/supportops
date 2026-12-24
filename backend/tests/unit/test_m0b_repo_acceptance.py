@@ -128,10 +128,16 @@ def dockerfile() -> str:
 
 # AC12 (R13)
 def test_dockerfile_uses_python313_base() -> None:
-    bases = re.findall(r"^FROM\s+(\S+)", dockerfile(), flags=re.MULTILINE)
+    # (image, stage name or "" for the unnamed runtime stage)
+    stages = re.findall(r"^FROM\s+(\S+)(?:\s+AS\s+(\S+))?", dockerfile(), flags=re.MULTILINE)
+    by_name = dict((name, image) for image, name in stages)
 
-    assert bases
-    assert all(base.startswith("python:3.13") for base in bases), bases
+    # The Python stages run the app, so they follow ADR-0001. The spa stage only builds the
+    # frontend, and nothing from it but dist/ reaches the runtime (spec 05, R1).
+    assert set(by_name) == {"spa", "builder", ""}, stages
+    assert by_name["builder"].startswith("python:3.13"), stages
+    assert by_name[""].startswith("python:3.13"), stages
+    assert by_name["spa"].startswith("node:22-"), stages
 
 
 # R13
@@ -222,7 +228,8 @@ def is_ignored(path: str, patterns: list[str]) -> bool:
         ".models/models--BAAI--bge-small-en-v1.5/model.onnx",
         "node_modules/pkg/index.js",
         "frontend/node_modules/pkg/index.js",
-        "frontend/src/main.tsx",
+        "frontend/dist/index.html",
+        "frontend/.env.local",
         "docs/learning/PROFILE.md",
         ".pytest_cache/v/cache/nodeids",
         ".mypy_cache/3.13/x.json",
@@ -243,6 +250,8 @@ def test_dockerignore_keeps_path_out_of_build_context(path: str) -> None:
         "scripts/download_models.sh",
         "backend/src/supportops/main.py",
         "backend/src/supportops/spike/steps.py",
+        "frontend/src/main.tsx",
+        "frontend/package-lock.json",
     ],
 )
 def test_dockerignore_keeps_build_inputs_in_context(path: str) -> None:

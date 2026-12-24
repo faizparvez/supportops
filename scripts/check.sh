@@ -19,5 +19,7 @@ echo "== frontend: eslint";     npm run -s lint
 echo "== frontend: tsc";        npm run -s typecheck
 echo "== frontend: vitest";     npm run -s test
 echo "== frontend: build";      npm run -s build
+cd ..
+echo "== frontend: SPA base";   bash scripts/check_spa_base.sh frontend/dist
 
 echo "All checks passed."

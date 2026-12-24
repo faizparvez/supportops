@@ -119,6 +119,9 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+      # The API serves the SPA only under /app (spec 05, R3).
+      - name: Check every built asset URL starts with /app/
+        run: bash ../scripts/check_spa_base.sh dist
 
   image:
     name: Image (build, checks, 2g + 512m smokes, GHCR on main)
@@ -188,6 +191,15 @@ jobs:
             [ "$found" = 0 ] && echo "ok: no .env, venv/ or frontend/ in /app"
             exit "$found"
           '
+
+      - name: Check only the built SPA reached the image (no Node, no node_modules)
+        # Spec 05, AC1: the spa stage's toolchain stays in that stage; only dist/ is copied.
+        run: >-
+          docker run --rm supportops:ci sh -c
+          'test ! -d /app/frontend && ! command -v node
+          && test -z "$(find / -name node_modules -type d 2>/dev/null)"
+          && test -f /opt/spa/index.html'
+          && echo "ok: /opt/spa/index.html present; no node or node_modules"
 
       - name: Create the owner and app roles
         # As postgres, inside the service container, so psql is the server's own version.

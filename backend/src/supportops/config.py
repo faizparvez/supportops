@@ -59,6 +59,9 @@ class Settings(BaseSettings):
     onnx_threads: int = Field(default=4, ge=1)
     # Commit SHA baked in by the image build, so /spike can say which build was measured.
     git_sha: str | None = None
+    # Built SPA (index.html + assets/). None = don't serve the SPA (development uses Vite).
+    # The image sets /opt/spa.
+    spa_dir: Path | None = None
 
     # Signs session JWTs and CSRF tokens. Optional here; require_secrets() applies the real rule.
     jwt_secret: SecretStr | None = None
@@ -160,6 +163,7 @@ class Settings(BaseSettings):
         "google_api_key",
         "worker_in_process",
         "worker_poll_seconds",
+        "spa_dir",
         mode="before",
     )
     @classmethod

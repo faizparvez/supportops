@@ -1,9 +1,20 @@
 # SupportOps API image (linux/amd64). Built and smoke-tested in CI (image job); never built locally.
 #
-# Two stages: the builder installs the locked dependencies and downloads the models; the runtime
-# stage copies only the venv and the models, so uv, caches and build files stay out of the image.
+# Three stages: `spa` builds the React app; the builder installs the locked dependencies and
+# downloads the models; the runtime stage copies only the venv, the models and the built SPA, so
+# Node, node_modules, uv, caches and build files stay out of the image.
 # Layer order is chosen for the cache: dependencies, then models, then source. Editing the app code
 # reruns only the last builder step, never the model download.
+
+# ---------- spa ----------
+# Only dist/ leaves this stage (spec 05, R1). The lockfile is copied first, so `npm ci` is cached
+# until the dependencies change.
+FROM node:22-bookworm-slim AS spa
+WORKDIR /spa
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
+COPY frontend/ ./
+RUN npm run build
 
 # ---------- builder ----------
 FROM python:3.13-slim-bookworm AS builder
@@ -54,6 +65,9 @@ RUN useradd --uid 10001 --create-home --home-dir /home/app --shell /usr/sbin/nol
 # can load them but never rewrite them. Its only writable place is /home/app (tldextract cache).
 COPY --from=builder /opt/venv /opt/venv
 COPY --from=builder /app/.models /app/.models
+# The built SPA, served by the API under /app (api/spa.py). Outside /app, so the CI check that no
+# frontend/ source reached /app stays meaningful; root-owned and read-only to the server.
+COPY --from=spa /spa/dist /opt/spa
 
 # Declared last: a new commit SHA only changes the layers below, not the cached ones above.
 ARG GIT_SHA
@@ -62,6 +76,7 @@ ARG GIT_SHA
 ENV PATH=/opt/venv/bin:$PATH \
     APP_ENV=production \
     MODELS_DIR=/app/.models \
+    SPA_DIR=/opt/spa \
     HF_HUB_OFFLINE=1 \
     GIT_SHA=$GIT_SHA \
     PORT=10000 \
