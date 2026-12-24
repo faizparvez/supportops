@@ -51,7 +51,8 @@ class Prompt:
 
 
 def _escape(text: str) -> str:
-    """Rewrite fence tags inside document text, so a document can't close the fence early."""
+    """Rewrite fence tags in any text placed in the prompt (documents, the question, history),
+    so neither a document nor the customer can close the fence or fake a second one."""
     return _FENCE_TAG.sub(lambda m: "&lt;" + m.group(0)[1:-1] + "&gt;", text)
 
 
@@ -60,13 +61,14 @@ def _final_message(chunks: Sequence[RetrievedChunk], question: str) -> str:
         f"[{label}] {_escape(chunk.title)}\n{_escape(chunk.text)}"
         for label, chunk in enumerate(chunks, start=1)
     )
-    return f"<context>\n{passages}\n</context>\n\nCustomer question: {question}"
+    return f"<context>\n{passages}\n</context>\n\nCustomer question: {_escape(question)}"
 
 
 def _history_message(message: Message) -> BaseMessage:
+    content = _escape(message.content)
     if message.role == "assistant":
-        return AIMessage(content=message.content)
-    return HumanMessage(content=message.content)
+        return AIMessage(content=content)
+    return HumanMessage(content=content)
 
 
 def build_prompt(
@@ -86,7 +88,7 @@ def build_prompt(
     past: list[Message] = []
     used = 0
     for message in reversed(list(history)[-HISTORY_MESSAGES:]):
-        cost = estimate_tokens(message.content)
+        cost = estimate_tokens(_escape(message.content))
         if used + cost > history_max_tokens:
             break
         past.insert(0, message)
@@ -97,7 +99,7 @@ def build_prompt(
     def total() -> int:
         return (
             system_cost
-            + sum(estimate_tokens(m.content) for m in past)
+            + sum(estimate_tokens(_escape(m.content)) for m in past)
             + estimate_tokens(_final_message(kept, question))
         )
 

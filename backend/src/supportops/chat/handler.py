@@ -160,6 +160,12 @@ async def answer_turn(
         except ProviderError:
             yield _error("provider_error")
             return
+        except Exception:
+            # Building the chain (first turn) or writing the `ok` row can fail outside the
+            # provider; without this the stream would end with no error event (R41).
+            logger.exception("Chat turn failed during the model call")
+            yield _error("internal")
+            return
         result.llm_call_id = tracker.call_id
 
         answer = "".join(pieces)

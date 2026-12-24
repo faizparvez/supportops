@@ -2,6 +2,7 @@
 disconnects (spec 04, AC16b, AC23, AC26, AC27, AC34, R33-R37, R42)."""
 
 import asyncio
+from collections.abc import Callable
 from typing import Any
 
 import anyio
@@ -25,9 +26,12 @@ from support.chat import (
     turn,
 )
 from support.counters import CounterRow, read_counter
+from support.embedders import FakeEmbedder
 from support.leaks import LeakCounter
 from support.llms import ScriptedChatModel, llm_call_rows
+from support.rerankers import FakeReranker
 from support.tenants import TwoTenants
+from supportops.chat import handler
 from supportops.chat.abstain import abstain_message
 from supportops.chat.events import (
     CitationEvent,
@@ -42,6 +46,7 @@ from supportops.chat.ownership import OwnedConversation
 from supportops.chat.services import ChatServices
 from supportops.config import Settings
 from supportops.llm import budget
+from supportops.llm.tracker import LlmCallTracker
 from supportops.retrieval.retriever import ChunkRetriever
 
 pytestmark = pytest.mark.integration
@@ -312,6 +317,195 @@ async def test_an_anyio_cancel_scope_restores_tokens_and_writes_the_error_row(
         if r["conversation_id"] == conversation.id
     ]
     assert [r["status"] for r in rows] == ["error"]
+
+
+# ---------- Unexpected failures (review CR1, CR2; R41: every stream ends with done or error) ----
+
+
+def _broken_chain_builder(services: ChatServices, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first turn builds the real models; a constructor error must not escape."""
+
+    def broken() -> Any:
+        raise RuntimeError("a rejected model parameter")
+
+    monkeypatch.setattr(services, "answer_chain", broken)
+
+
+def _broken_ok_row(services: ChatServices, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The answer streams in full, then writing its `ok` row fails (a database blip)."""
+    original = LlmCallTracker.record
+
+    async def record(self: LlmCallTracker, status: str) -> object:
+        if status == "ok":
+            raise RuntimeError("connection reset while writing the ok row")
+        return await original(self, status)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(LlmCallTracker, "record", record)
+
+
+@pytest.mark.parametrize("break_turn", [_broken_chain_builder, _broken_ok_row])
+async def test_an_unexpected_failure_ends_with_one_internal_error(
+    app_engine: AsyncEngine,
+    owner_conn: psycopg.Connection,
+    two_tenants: TwoTenants,
+    monkeypatch: pytest.MonkeyPatch,
+    break_turn: Callable[[ChatServices, pytest.MonkeyPatch], None],
+) -> None:
+    add_chat_chunks(owner_conn, two_tenants)
+    settings = chat_settings()
+    services = chat_services(settings, [ScriptedChatModel(pieces=[ANSWER])])
+    conversation = await new_conversation(app_engine, two_tenants.a.id, two_tenants.a1)
+    break_turn(services, monkeypatch)
+
+    events = await collect(app_engine, settings, services, conversation, two_tenants)
+
+    closing = [e for e in events if not isinstance(e, TokenEvent)]
+    assert closing == [
+        ErrorEvent(code="internal", message="Something went wrong. Please try again.")
+    ]
+    assert events[-1] == closing[0], "the error is the last event"
+    assert not any(isinstance(e, DoneEvent) for e in events)
+    roles = [m["role"] for m in messages_of(owner_conn, two_tenants.a.id, conversation.id)]
+    assert roles == ["user"], "the question is kept, no assistant message is saved"
+
+
+INTERNAL = ErrorEvent(code="internal", message="Something went wrong. Please try again.")
+
+
+def _roles(conn: psycopg.Connection, world: TwoTenants, conversation: OwnedConversation) -> list:
+    return [m["role"] for m in messages_of(conn, world.a.id, conversation.id)]
+
+
+def _call_statuses(
+    conn: psycopg.Connection, world: TwoTenants, conversation: OwnedConversation
+) -> list[str]:
+    rows = llm_call_rows(conn, world.a.id)
+    return [r["status"] for r in rows if r["conversation_id"] == conversation.id]
+
+
+# Review CR9: the retrieval-failure path (handler: "failed before the model call")
+async def test_a_retrieval_failure_ends_with_one_internal_error_and_no_model_call(
+    app_engine: AsyncEngine,
+    owner_conn: psycopg.Connection,
+    two_tenants: TwoTenants,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    add_chat_chunks(owner_conn, two_tenants)
+    settings = chat_settings()
+    model = ScriptedChatModel(pieces=[ANSWER])
+    embedder = FakeEmbedder(error=RuntimeError("the embedding model failed to load"))
+    services = chat_services(settings, [model], embedder=embedder)
+    conversation = await new_conversation(app_engine, two_tenants.a.id, two_tenants.a1)
+
+    events = await collect(app_engine, settings, services, conversation, two_tenants)
+
+    assert events == [INTERNAL]
+    assert embedder.calls == 1, "it failed in retrieval, not before it"
+    assert "Chat turn failed before the model call" in caplog.text
+    assert model.calls == 0
+    assert _roles(owner_conn, two_tenants, conversation) == ["user"], "the question is kept"
+    assert _call_statuses(owner_conn, two_tenants, conversation) == [], "no llm_calls row"
+
+
+async def _fail_to_save(*args: object, **kwargs: object) -> None:
+    raise OperationalError("INSERT", {}, Exception("server closed the connection"))
+
+
+# Review CR9: saving a checked answer fails after the whole answer streamed
+async def test_a_failed_answer_save_ends_with_one_internal_error(
+    app_engine: AsyncEngine,
+    owner_conn: psycopg.Connection,
+    two_tenants: TwoTenants,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    add_chat_chunks(owner_conn, two_tenants)
+    settings = chat_settings()
+    model = ScriptedChatModel(pieces=["Returns are accepted ", "within 30 days [1]."])
+    services = chat_services(settings, [model])
+    conversation = await new_conversation(app_engine, two_tenants.a.id, two_tenants.a1)
+    monkeypatch.setattr(handler, "_save_answer", _fail_to_save)
+
+    events = await collect(app_engine, settings, services, conversation, two_tenants)
+
+    assert [type(e) for e in events] == [TokenEvent, TokenEvent, ErrorEvent]
+    assert events[-1] == INTERNAL
+    assert "Saving the answer failed" in caplog.text
+    assert _roles(owner_conn, two_tenants, conversation) == ["user"], "no assistant message"
+    assert _call_statuses(owner_conn, two_tenants, conversation) == ["ok"], (
+        "the model call itself succeeded and is recorded as such"
+    )
+
+
+# Review CR9: saving an abstention fails (abstain happens before any model call)
+async def test_a_failed_abstention_save_ends_with_one_internal_error(
+    app_engine: AsyncEngine,
+    owner_conn: psycopg.Connection,
+    two_tenants: TwoTenants,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    add_chat_chunks(owner_conn, two_tenants)
+    settings = chat_settings(abstain_min_rerank_score=0.0)
+    model = ScriptedChatModel(pieces=[ANSWER])
+    services = chat_services(settings, [model], reranker=FakeReranker({}, default=-5.0))
+    conversation = await new_conversation(app_engine, two_tenants.a.id, two_tenants.a1)
+    monkeypatch.setattr(handler, "_save_answer", _fail_to_save)
+
+    events = await collect(app_engine, settings, services, conversation, two_tenants)
+
+    assert events == [INTERNAL], "the abstain token is only sent after the save"
+    assert "Saving an abstention failed" in caplog.text
+    assert model.calls == 0
+    assert _roles(owner_conn, two_tenants, conversation) == ["user"]
+    assert _call_statuses(owner_conn, two_tenants, conversation) == []
+
+
+class _BugMidStream(ScriptedChatModel):
+    """Streams one piece, then raises an error that is not a provider failure."""
+
+    async def _astream(self, *args: Any, **kwargs: Any) -> Any:
+        async for chunk in super()._astream(*args, **kwargs):
+            yield chunk
+            raise RuntimeError("a bug inside the stream, not a provider failure")
+
+
+# Review CR10: tokens ARE reserved when the failure comes, and are given back
+async def test_a_failure_mid_stream_gives_the_reserved_tokens_back(
+    app_engine: AsyncEngine, owner_conn: psycopg.Connection, two_tenants: TwoTenants
+) -> None:
+    add_chat_chunks(owner_conn, two_tenants)
+    settings = chat_settings()
+    services = chat_services(settings, [_BugMidStream(pieces=["Returns ", "are accepted [1]."])])
+    conversation = await new_conversation(app_engine, two_tenants.a.id, two_tenants.a1)
+    before = counter(owner_conn)
+    reserved_before = before.tokens_reserved if before is not None else 0
+    reserved_during: int | None = None
+    events: list[Any] = []
+
+    async for event in answer_turn(
+        turn(conversation, two_tenants.a1, "How long?"),
+        engine=app_engine,
+        settings=settings,
+        services=services,
+        clock=lambda: NOW,
+    ):
+        if isinstance(event, TokenEvent) and reserved_during is None:
+            during = counter(owner_conn)
+            reserved_during = during.tokens_reserved if during is not None else 0
+        events.append(event)
+
+    assert reserved_during is not None and reserved_during > reserved_before, (
+        "tokens were really held while the model streamed"
+    )
+    after = counter(owner_conn)
+    assert after is not None and after.tokens_reserved == reserved_before
+    assert after.tokens_used == 0, "nothing was settled"
+    # stream_answer maps every failure inside the stream to ProviderError, by design.
+    assert [type(e) for e in events] == [TokenEvent, ErrorEvent]
+    assert events[-1].code == "provider_error"
+    assert _roles(owner_conn, two_tenants, conversation) == ["user"]
+    assert _call_statuses(owner_conn, two_tenants, conversation) == ["error"]
 
 
 async def test_a_database_error_while_reserving_is_provider_error_not_budget_exhausted(
