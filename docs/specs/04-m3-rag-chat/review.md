@@ -1,5 +1,5 @@
 Verdict: APPROVED WITH SUGGESTIONS
-Reviewed-hash: 1b4f2f4f490ea83c2cdb640731fc23e2a8e27779
+Reviewed-hash: 6635bcc4a5da4508ff4e282d7644b17c01dcb4ec
 Date: 2026-12-24
 
 ## Must fix (critical and high)
@@ -8,6 +8,8 @@ Date: 2026-12-24
 ## Fixed after review (2026-12-24)
 - [x] CR1 medium `chat/handler.py` an unexpected exception during the model call now ends the stream with one `error(internal)`
 - [x] CR2 medium `tests/integration/test_answer_turn.py` the `internal` path is tested for the model call (broken chain builder; failed `ok` row). Retrieval and save failures: see CR9
+- [x] CR9 low `tests/integration/test_answer_turn.py` retrieval, answer-save and abstention-save failures are tested (recheck 2)
+- [x] CR10 low `tests/integration/test_answer_turn.py` a mid-stream failure proves tokens were reserved and given back; the weak check is removed (recheck 2)
 - [x] SR1 low `chat/prompt.py` the question and history are fence-escaped like chunk text, and tokens are counted on the escaped text
 
 ## Deferred review findings
@@ -22,8 +24,7 @@ For the January list. Effort is a rough guess.
 - CR6 low: "Try again" saves the question twice in history
 - CR7 low: every chat page visit creates a conversation; the 20/day cap ends in a generic error
 - CR8 low: push, and confirm CI is green before `/ship-feature`
-- CR9 low (minutes; recheck): the retrieval-failure and save-failure `internal` paths (`handler.py` 109-112, 124-127, 180-183) still have no test
-- CR10 low (minutes; recheck): the "reservation released" assertion in the new test is weak (no row in the builder case; already settled in the `ok`-row case)
+- CR11 low (minutes; recheck 2): the `_broken_ok_row` case no longer checks that the reserved tokens were settled
 - SR2 low: the per-account login limit allows targeted admin lockout; record the trade-off in ADR-0018
 - SR3 low: unchecked tokens are visible until `replace` (by design; revisit in M6)
 - SR4 low: the per-IP chat counter is charged before the budget and 503 checks
