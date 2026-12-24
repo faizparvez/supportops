@@ -249,7 +249,7 @@ Functions:
 - `set_app_sha`: writes `.env.tmp`, then `mv`.
 - `wait_healthy`
 - `running_image`
-- `prune_images`
+- `prune_images`: removes only `$IMAGE_REPO` tags that are 40-hex SHAs (other than current and previous). Tags that aren't SHAs (or `<none>`) were not made by `deploy.sh`, so it leaves them alone (amended during build).
 
 Health probe, run inside the container (the image has no `curl`; `python:3.13-slim` doesn't ship it):
 
@@ -284,12 +284,13 @@ Image check: `docker inspect -f '{{.Config.Image}}' "$(docker compose ps -q app)
 ### `scripts/check_compose.sh <image>` (image job, after the build)
 
 1. Writes a temp secrets file with `JWT_SECRET='ab$cd'` and the other required keys.
-2. Runs `IMAGE_REPO=supportops APP_SHA=ci SITE_DOMAIN=example.test APP_ENV_FILE=<tmp> docker compose -f deploy/compose.yaml config --format json`.
+2. Renders the file **twice** with `IMAGE_REPO=supportops APP_SHA=ci SITE_DOMAIN=example.test APP_ENV_FILE=<tmp>` (amended during build): `docker compose -f deploy/compose.yaml config --format json` (resolved) and the same with `--no-env-resolution` (unresolved). Why: `docker compose config` merges each `env_file` into `environment` and drops the `env_file` key (and prints `$` as `$$`), so the resolved render alone can't show that `app` reads its secrets through `env_file`. This was seen by running `docker compose config` locally (Compose v5.1.4; it parses files only, no daemon).
 3. Asserts with `jq`:
-   - exactly two services
-   - for `app`: `mem_limit` and `memswap_limit` are 2 GiB (accepting the byte form `docker compose config` prints), `restart`, no `ports`, no `healthcheck`, an `env_file` present, and an image ending in `:ci` (the SHA variable)
-   - for `caddy`: published ports exactly 80 and 443, named volumes on `/data` and `/config`, no `env_file`, and `environment` keys exactly `[SITE_DOMAIN]`
-   - the logging options on both services
+   - resolved: exactly two services
+   - resolved, for `app`: `mem_limit` and `memswap_limit` are 2 GiB (accepting the byte form `"2147483648"` that `config` prints), `restart: unless-stopped`, no `ports`, no `healthcheck`, and an image equal to `$IMAGE_REPO:$APP_SHA` that doesn't end in `:latest`
+   - unresolved, for `app`: `env_file` paths are exactly `[$APP_ENV_FILE]`; for `caddy`: no `env_file`
+   - resolved, for `caddy`: published ports exactly 80 and 443, named volumes on `/data` and `/config`, and `environment` keys exactly `[SITE_DOMAIN]` (so no secret reached it)
+   - resolved: the logging options on both services
 4. Runs `docker compose … run --rm --no-deps app printenv JWT_SECRET` and requires exactly `ab$cd`. This checks the container's real environment, so it doesn't depend on how `config` escapes `$`.
 
 ### Test harness for `deploy.sh`
@@ -349,14 +350,14 @@ sequenceDiagram
 4. It runs `cd "$DEPLOY_DIR"` before anything else that touches files or `docker`. The forced command starts in the deploy user's home, and Compose looks for `compose.yaml` and `.env` in the current directory, so without the `cd` it would find neither. Then it takes the lock (`mkdir deploy.lock`), or exits 7. A `trap` removes the lock on any exit.
 5. It checks `.env` (allowed keys and the repository pattern) and the secrets file (R14), or exits 3. `docker` hasn't been called yet.
 6. `docker pull`. On failure it exits 4, and the running stack is untouched.
-7. It sets `prev` from `state/current`, which is empty on the first deploy. If the new SHA equals `prev`, it is a redeploy, and `previous` is left unchanged at step 10.
+7. It sets `prev` from `state/current`, which is empty on the first deploy (a file that doesn't hold a valid SHA counts as empty). If the new SHA equals `prev`, it is a redeploy, and `previous` is left unchanged at step 10. A redeploy has **no rollback target**: rolling back to the SHA that just failed would only repeat the failure (amended during build).
 8. It writes `APP_SHA=<sha>` into `.env`, then runs `docker compose up -d app`. Compose recreates the container. A short gap is accepted (out of scope).
 9. It probes health every 3 s for up to 90 s, then checks the image. If either fails:
    - **with `prev`:** it writes `APP_SHA=<prev>`, runs `compose up -d app`, and waits again (same timeout). Healthy: prints `rolled back to <prev>` and exits 5. Unhealthy: prints `rollback to <prev> also unhealthy` and exits 6. The state files are unchanged either way, so they still name the last good SHA.
-   - **without `prev`:** it exits 6 with no `down` or `rm`, so `docker compose logs app` shows why.
+   - **without `prev`, or when the new SHA equals `prev` (an unhealthy redeploy):** it exits 6 with no `down` or `rm`, so `docker compose logs app` shows why. It never prints "rolled back" for a restart of the same SHA.
 10. It writes `state/previous` (the old current, unless this was a redeploy) and `state/current` (the new SHA), each through a temp file and `mv`.
 11. It runs `docker compose up -d caddy`, which is idempotent and starts Caddy on the first deploy. If that fails, it exits 8 with no rollback, because the app is healthy.
-12. It prunes every `$IMAGE_REPO:*` tag other than current and previous, with `|| true`, so a prune failure never fails a deploy.
+12. It prunes every `$IMAGE_REPO` tag that is a 40-hex SHA, other than current and previous, with `|| true`, so a prune failure never fails a deploy. Other tags are left alone.
 13. The CI public check runs. A failure (DNS, certificate, Caddy) fails the job without a rollback.
 
 A manual rollback (R25), from an `azureuser` login, is `sudo -u deploy bash /opt/supportops/deploy.sh "$(sudo -u deploy cat /opt/supportops/state/previous)"`, the same path as above.
@@ -388,6 +389,7 @@ The lock is a directory, not `flock`, so the same script runs in Git Bash for th
 - **Secrets stay on the VM (R13, R14).**
   - `/etc/supportops/app.env` is `600`, reached only through `app`'s `env_file:`.
   - It is never passed as `--env-file`, and it isn't the project's `.env`, so Compose never interpolates it and Caddy never sees it.
+  - In the repo, `.gitignore` ignores `*.env` except `*.env.example` (amended during build), so a real `app.env` copied next to `deploy/app.env.example` can't be committed. Before, only `.env` and `.env.*` were ignored.
   - `deploy.sh` refuses the owner URL, test URLs and the seed password before any `docker` call. It also refuses any key in `.env` other than the three non-secret ones, so a secret pasted into the wrong file stops the deploy.
 - **Logs (R21).**
   - The key file is `600` and deleted in an `always()` step, and `ssh` runs without `-v`.

@@ -201,6 +201,10 @@ jobs:
           && test -f /opt/spa/index.html'
           && echo "ok: /opt/spa/index.html present; no node or node_modules"
 
+      - name: Check the VM compose file (limits, ports, env_file, logging, `$` in secrets)
+        # Spec 05, AC9: renders deploy/compose.yaml with placeholders and runs this image once.
+        run: bash scripts/check_compose.sh supportops:ci
+
       - name: Create the owner and app roles
         # As postgres, inside the service container, so psql is the server's own version.
         run: >-

@@ -20,6 +20,9 @@ npm-debug.log*
 .env
 .env.*
 !.env.example
+# The VM secrets file (spec 05, R13), if ever copied next to its example.
+*.env
+!*.env.example
 
 # --- Local model cache (fastembed/ONNX downloads; see M0b scripts/download_models.sh) ---
 .models/
