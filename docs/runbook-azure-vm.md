@@ -244,24 +244,40 @@ The two `SHA256:…` fingerprints must be equal. If they differ, stop: something
 
 ### 9. GitHub Actions settings
 
-Five settings; the deploy job warns with their names and skips when any is missing:
+Five settings; the deploy job warns with their names and skips when any is missing. The three secrets belong to the `production` environment, which only `main` may use: the job's `if:` lives in the workflow file, which any branch can change, but a branch can't change the environment rule. The two variables are not secret and stay at repo level.
 
 | Name | Kind | Value |
 | --- | --- | --- |
-| `DEPLOY_SSH_KEY` | secret | the private key `~/.ssh/supportops_ci` |
-| `DEPLOY_KNOWN_HOSTS` | secret | the line in `~/.ssh/known_hosts.supportops` |
-| `DEPLOY_HOST` | secret | `<host>` (a secret, so Actions masks it in every log line) |
-| `DEPLOY_USER` | variable | `deploy` |
-| `PUBLIC_BASE_URL` | variable | `https://<domain>` |
+| `DEPLOY_SSH_KEY` | `production` secret | the private key `~/.ssh/supportops_ci` |
+| `DEPLOY_KNOWN_HOSTS` | `production` secret | the line in `~/.ssh/known_hosts.supportops` |
+| `DEPLOY_HOST` | `production` secret | `<host>` (a secret, so Actions masks it in every log line) |
+| `DEPLOY_USER` | repo variable | `deploy` |
+| `PUBLIC_BASE_URL` | repo variable | `https://<domain>` |
 
 ```bash
 # laptop, with the GitHub CLI logged in, from the repo
-gh secret set DEPLOY_SSH_KEY < ~/.ssh/supportops_ci
-gh secret set DEPLOY_KNOWN_HOSTS < ~/.ssh/known_hosts.supportops
-gh secret set DEPLOY_HOST                       # prompts; paste <host>
+# 1. The environment, usable from main only. gh fills in {owner}/{repo} from this repo.
+gh api -X PUT "repos/{owner}/{repo}/environments/production" \
+  -F "deployment_branch_policy[protected_branches]=false" \
+  -F "deployment_branch_policy[custom_branch_policies]=true"
+gh api -X POST "repos/{owner}/{repo}/environments/production/deployment-branch-policies" \
+  -f name=main
+
+# 2. The secrets, on the environment.
+gh secret set DEPLOY_SSH_KEY --env production < ~/.ssh/supportops_ci
+gh secret set DEPLOY_KNOWN_HOSTS --env production < ~/.ssh/known_hosts.supportops
+gh secret set DEPLOY_HOST --env production      # prompts; paste <host>
+
+# 3. The variables, at repo level.
 gh variable set DEPLOY_USER --body deploy
 gh variable set PUBLIC_BASE_URL --body "https://<domain>"
+
+# Check: only `main` is listed, and the three secrets are on the environment.
+gh api "repos/{owner}/{repo}/environments/production/deployment-branch-policies" --jq '.branch_policies[].name'
+gh secret list --env production
 ```
+
+If the three secrets were ever set at repo level, delete those copies so no branch workflow can read them: `gh secret delete DEPLOY_SSH_KEY`, and the same for `DEPLOY_KNOWN_HOSTS` and `DEPLOY_HOST`. `gh secret list` (no `--env`) must then show none of them.
 
 Keep `~/.ssh/known_hosts.supportops`: step 12 needs it.
 

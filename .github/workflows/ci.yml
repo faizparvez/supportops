@@ -273,6 +273,10 @@ jobs:
     name: Deploy (the tested SHA image to the VM over SSH)
     needs: [backend, frontend, image]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # The deploy secrets belong to this environment, and only `main` may use it. The `if:` above
+    # lives in this file, which any branch can change; the environment rule lives in the repo
+    # settings, out of a branch's reach.
+    environment: production
     runs-on: ubuntu-latest
     # Its own group, never cancelled: a newer main push queues behind a running deploy instead of
     # killing it mid-way (spec 05, R15). The workflow group above never cancels main runs either.

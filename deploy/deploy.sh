@@ -138,6 +138,11 @@ check_compose_env() {
       *) problems+=("unexpected $(key_label "$key")") ;;
     esac
   done
+  # Compose interpolates ${SITE_DOMAIN:?} for every call, `up -d app` and `exec` included, so
+  # without it every docker step fails and the run would end in a misleading exit 6.
+  if [ -z "${PARSED[SITE_DOMAIN]-}" ]; then
+    problems+=("missing SITE_DOMAIN")
+  fi
   IMAGE_REPO=${PARSED[IMAGE_REPO]-}
   if [[ ! $IMAGE_REPO =~ $IMAGE_REPO_PATTERN ]]; then
     problems+=("IMAGE_REPO must be ghcr.io/<owner>/supportops")

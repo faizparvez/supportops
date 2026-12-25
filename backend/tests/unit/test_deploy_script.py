@@ -426,6 +426,24 @@ def test_image_repo_outside_ghcr_supportops_is_refused(deploy: Deploy, repo: str
     assert run.calls == []
 
 
+# CR2: Compose interpolates ${SITE_DOMAIN:?} for every call, so without it each docker compose
+# call fails and the run would end in a misleading exit 6 while the old app still serves.
+@pytest.mark.parametrize(
+    "site_domain_line",
+    ["", "SITE_DOMAIN=\n", "SITE_DOMAIN=''\n", "SITE_DOMAIN=   \n"],
+    ids=["missing", "empty", "empty-single-quoted", "blank"],
+)
+def test_missing_or_empty_site_domain_is_refused(deploy: Deploy, site_domain_line: str) -> None:
+    text = f"{site_domain_line}IMAGE_REPO={IMAGE_REPO}\nAPP_SHA=\n"
+    (deploy.deploy_dir / ".env").write_bytes(text.encode("utf-8"))
+
+    run = deploy.run(SHA_NEW)
+
+    assert run.returncode == EXIT_REFUSED, run.output
+    assert run.calls == []
+    assert "SITE_DOMAIN" in run.output
+
+
 # ---------- Files that must pass the check ----------
 
 
@@ -599,6 +617,39 @@ def test_unhealthy_first_deploy_exits_6_and_leaves_the_app(deploy: Deploy) -> No
     assert run.returncode == EXIT_NOT_RECOVERED, run.output
     assert not any(" down" in c or " rm" in c for c in run.commands()), run.commands()
     assert deploy.state("current") is None
+
+
+def test_unhealthy_redeploy_of_the_current_sha_exits_6_without_a_rollback(deploy: Deploy) -> None:
+    # CR3: rolling back to the SHA that just failed would only repeat the failure.
+    deployed_before(deploy, current=SHA_NEW, previous=SHA_OLD)
+
+    run = deploy.run(SHA_NEW, env={"STUB_UNHEALTHY_SHA": SHA_NEW})
+
+    assert run.returncode == EXIT_NOT_RECOVERED, run.output
+    assert "rolled back" not in run.output
+    assert "rolling back" not in run.output
+    assert len([c for c in compose_ups(run) if c.endswith("up -d app")]) == 1
+    assert compose_env_sha(deploy) == SHA_NEW
+    assert deploy.state("current") == SHA_NEW
+    assert deploy.state("previous") == SHA_OLD
+
+
+def test_failed_compose_up_for_a_new_sha_rolls_back_never_reports_deployed(
+    deploy: Deploy,
+) -> None:
+    # CR3: the failed `up` leaves the old container running, and it answers /health; only the
+    # image check stops a false "deployed".
+    deployed_before(deploy)
+
+    run = deploy.run(SHA_NEW, env={"STUB_UP_FAIL_SHA": SHA_NEW})
+
+    assert run.returncode == EXIT_ROLLED_BACK, run.output
+    assert f"deployed {SHA_NEW}" not in run.output
+    assert f"rolled back to {SHA_OLD}" in run.output
+    assert compose_env_sha(deploy) == SHA_OLD
+    assert deploy.state("current") == SHA_OLD
+    assert deploy.state("previous") == SHA_OTHER
+    assert not any(c.endswith("up -d caddy") for c in compose_ups(run)), run.commands()
 
 
 def test_health_is_probed_inside_the_container_never_the_public_url(deploy: Deploy) -> None:

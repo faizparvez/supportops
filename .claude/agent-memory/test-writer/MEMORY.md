@@ -2,3 +2,4 @@
 - [M1 test patterns](project_m1_test_patterns.md) — spec 02 support helpers, seed fixture behaviour, CI-only tests, Neon latency pitfall
 - [M2 test patterns](project_m2_test_patterns.md) — spec 03 worker/embedder/pdf helpers, bait rule, gap file test_m2_acceptance.py
 - [M3 test patterns](project_m3_test_patterns.md) — spec 04 chat-over-HTTP with fake models, counters, login spy; gap files test_m3_*
+- [Spec 05 deploy test patterns](project_spec05_test_patterns.md) — Azure VM deploy AC file map, gap file test_azure_deploy_gap_acceptance.py, Dockerfile/Caddyfile/runbook checks

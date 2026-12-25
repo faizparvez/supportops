@@ -28,7 +28,14 @@ Confirmed conventions (feature 04, M3 RAG chat, reviewed 2026-12-24):
 - No critical/high again. Findings: generator paths that catch only named exceptions (stream ends with no `error` event), untested `internal` error path, empty model answer.
 - Recheck 2026-12-24: CR1/CR2/SR1 fixed with tests, but the CR2 test covered only the branch named in the user's instruction, not the retrieval branch the review cited. Check that regression tests cover the exact branch named in the finding.
 
+Confirmed conventions (feature 05, Azure VM deploy, reviewed 2026-12-25):
+- Deploy = `deploy/deploy.sh` (forced-command SSH, SHA only), tested by `test_deploy_script.py` with stub docker/curl on PATH (STUB_RUNNING models the live container). VM-only ACs are manual evidence in tasks.md T22/T23; after-merge ACs are "pending".
+- No critical/high again. Findings: untested rollback branches added "during build", a config file validated for allowed keys but not required ones (SITE_DOMAIN), an uncommitted test file failing ruff format, no job timeout on a never-cancel group.
+- Recheck 2026-12-25: CR2/CR3/QR1/SR1 all fixed with targeted tests. Deploy secrets now live in the `production` environment (main-only branch policy); a repo test enforces that no job outside `deploy` reads them.
+
 Recurring issues to check first:
+- Behaviour "amended during build" (see design.md) often lacks its own test: check each amendment has one.
+- test-report.md lists lint/format failures on new files: check them, since CI runs `ruff format --check .`.
 - Async-generator handlers that catch only specific exception classes: check that every path still ends with the promised terminal event.
 - "Empty after processing" inputs: one source type guarded (PDF NO_TEXT), the other not.
 - Two-layer limits where tests only hit the inner layer (router limit untested).

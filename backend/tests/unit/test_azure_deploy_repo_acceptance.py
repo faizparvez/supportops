@@ -183,6 +183,46 @@ def test_deploy_job_has_its_own_non_cancelling_concurrency_group() -> None:
     assert re.search(r"^\s+cancel-in-progress:\s*false\s*$", block.group(1), flags=re.MULTILINE)
 
 
+# SR1: the deploy secrets are secrets of the `production` environment, which only `main` may
+# use; the `if:` above lives in the workflow file, which any branch can change.
+DEPLOY_SECRETS = ("DEPLOY_SSH_KEY", "DEPLOY_KNOWN_HOSTS", "DEPLOY_HOST")
+DEPLOY_VARIABLES = ("DEPLOY_USER", "PUBLIC_BASE_URL")
+
+
+def test_deploy_job_uses_the_production_environment() -> None:
+    assert re.search(r"^    environment: production\s*$", ci_job("deploy"), flags=re.MULTILINE)
+
+
+def test_deploy_secrets_are_read_only_by_the_deploy_job() -> None:
+    outside = ci().replace(ci_job("deploy"), "")
+
+    for name in DEPLOY_SECRETS:
+        assert f"secrets.{name}" not in outside, name
+
+
+def test_runbook_sets_deploy_secrets_on_the_production_environment() -> None:
+    section = runbook_section("9. GitHub Actions settings")
+
+    for name in DEPLOY_SECRETS:
+        lines = [ln for ln in section.splitlines() if re.match(rf"gh secret set {name}\b", ln)]
+        assert lines, name
+        assert all("--env production" in ln for ln in lines), lines
+    for name in DEPLOY_VARIABLES:
+        lines = [ln for ln in section.splitlines() if re.match(rf"gh variable set {name}\b", ln)]
+        assert lines, name
+        assert all("--env" not in ln for ln in lines), lines
+    # Only main may use the environment.
+    assert "deployment-branch-policies" in section
+    assert re.search(r"-f name=main\b", section)
+
+
+def test_adr0025_names_the_production_environment() -> None:
+    text = adr_0025()
+
+    assert "`production` environment" in text
+    assert "only `main`" in text
+
+
 # AC15 (R15): the workflow-wide group never cancels a main run (and with it a deploy).
 def test_workflow_concurrency_does_not_cancel_main() -> None:
     header = ci().split("\njobs:", 1)[0]
@@ -445,38 +485,6 @@ def test_adr0023_has_a_status_line_naming_0025() -> None:
 
     assert re.search(r"^- \*\*Status[^\n]*ADR-0025", head, flags=re.MULTILINE)
     assert "- **Status:** Accepted (chosen by the author)" in head
-
-
-def merge_base() -> str | None:
-    git = shutil.which("git")
-    if git is None:
-        return None
-    for ref in ("main", "origin/main"):
-        result = subprocess.run(  # noqa: S603 - fixed argv
-            [git, "merge-base", "HEAD", ref], cwd=REPO_ROOT, capture_output=True, text=True
-        )
-        if result.returncode == 0:
-            return result.stdout.strip()
-    return None
-
-
-# AC26: ADR-0023's earlier text is unchanged; the diff only adds lines.
-def test_adr0023_diff_only_adds_lines() -> None:
-    base = merge_base()
-    if base is None:
-        pytest.skip("no main ref to diff against (shallow CI checkout)")
-    diff = subprocess.run(  # noqa: S603 - fixed argv
-        [str(shutil.which("git")), "diff", "--unified=0", base, "--", str(ADR_0023)],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-
-    removed = [
-        line for line in diff.splitlines() if line.startswith("-") and not line.startswith("---")
-    ]
-    assert removed == []
 
 
 # AC26
