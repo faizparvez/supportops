@@ -14,7 +14,7 @@ Each milestone lists: Goal · Tasks · Acceptance criteria · Tests required · 
 | M0b | Memory spike + Render deploy | Skeleton API live on Render; RAM measured; host decided |
 | M1 | Auth, tenants, isolation | One-click login as customer/admin; ephemeral demo customers with their own orders |
 | M2 | Document ingestion (slim) | Upload a policy PDF or Markdown file, watch `queued → indexed` |
-| Oracle | Oracle migration (after M2) | API and worker served from the Oracle VM; new ADR supersedes ADR-0023's host decision |
+| Azure VM | Azure VM deploy (spec 05; replaced the Oracle migration) | API, worker and SPA served over HTTPS from an `amd64` Azure VM; ADR-0025 supersedes ADR-0023's host decision |
 | M3 | RAG chat + golden eval v1 | **Streaming cited answers and honest "I don't know"** |
 | M4 | LangGraph router + order tools | "Where is my order VO-10023?" with real data |
 | M5 | Human-in-the-loop refunds | Refund pauses, admin approves, chat resumes |
@@ -104,7 +104,9 @@ Each milestone lists: Goal · Tasks · Acceptance criteria · Tests required · 
 - **AI concepts:** document ingestion, chunking strategy, local CPU embeddings, background processing for AI pipelines.
 - **⚠ Constraint risks:** embedding batches on a 15 W laptop CPU throttle; corpus kept small (45 chunks today, capped at 300 for the seed corpus).
 
-## Oracle migration (after M2)
+## Oracle migration (after M2), replaced by the Azure VM deploy (spec 05)
+
+- **Replaced 2026-12-25 (spec 05, `docs/specs/05-azure-vm-deploy/`):** the host is an `amd64` Azure VM the author already had (ADR-0025, which supersedes ADR-0023's host decision), not the Oracle ARM VM. So the `linux/arm64` build dropped out: the `linux/amd64` image CI tests is the one deployed. The 2g gating smoke is now the VM's real container limit, so only its wording changed. Compose runs the app and Caddy; CI deploys each green `main` SHA over a forced-command SSH key, with a health-gated rollback; the runbook is `docs/runbook-azure-vm.md`. "The spike runs there with the reranker on" became "record app memory on the VM after real chats" (ADR-0025, measurements). The plan below is kept as it was written.
 
 - **Revised 2026-12-21 (spec 03):** moved from before M2 to after it. No Render service was ever created (the CI deploy hook was never set), so nothing is hosted yet and there is nothing to migrate from. Building M2 first lets the Oracle feature size the VM for the real workload, worker and embedding model included. Until then the worker runs locally (`--drain`) and in CI. The host decision in ADR-0023 is unchanged.
 
@@ -222,7 +224,7 @@ Each milestone lists: Goal · Tasks · Acceptance criteria · Tests required · 
 ## M9: Free public demo deploy
 
 - **Goal:** anyone can try SupportOps from a link at no cost.
-- **Tasks:** production deploy on Render (or Oracle if M0b said so, adding the arm64 build); FastAPI serves the built SPA, so both share one origin and M1's `SameSite=Lax` cookie works unchanged (ADR-0024); waking-up banner; production keys separate from dev/eval; demo limits tuned; runbook in `docs/`.
+- **Tasks:** the production deploy already exists (spec 05: Azure VM, ADR-0025, runbook `docs/runbook-azure-vm.md`), and FastAPI already serves the built SPA under `/app`, so both share one origin and M1's `SameSite=Lax` cookie works unchanged (ADR-0024). M9 adds: waking-up banner; production keys separate from dev/eval; demo limits tuned; runbook in `docs/`.
 - **Acceptance criteria:**
   - One-click "Try as customer" creates an **ephemeral demo customer with its own copy of the sample orders**; two browsers never see each other's conversations, orders or refunds.
   - Expired demo users are cleaned up (TTL job verified in production logs).
@@ -232,7 +234,7 @@ Each milestone lists: Goal · Tasks · Acceptance criteria · Tests required · 
 - **Tests required:** Playwright smoke test against the deployed URL (login → question → refund → approve); the demo isolation tests from M1 run against a production-like config.
 - **Eval metric moved:** none new; README links the live demo next to the numbers.
 - **AI concepts:** shipping an AI system under real cost limits.
-- **⚠ Constraint risks:** Render sleep (~1 min wake), shared free quotas, Neon storage from demo users.
+- **⚠ Constraint risks:** Neon cold start after idle (the VM itself never sleeps), the Azure credit's run-out date (ADR-0025), shared free quotas, Neon storage from demo users.
 
 ## Nice-to-haves (after M9, in rough order of value)
 

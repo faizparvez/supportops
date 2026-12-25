@@ -17,8 +17,7 @@ AC14: test_ci_runs_on_pull_request_and_main_push, test_ci_builds_amd64_with_laye
       test_ci_writes_image_size_to_summary, test_smoke_script_disables_swap_and_checks_oom
 AC4/R5: test_dockerfile_bakes_models_and_runs_offline
 R13:  test_dockerfile_installs_locked_deps_without_dev_groups
-R18/R20: test_ci_deploy_runs_after_ci_on_main_with_secret_hook,
-         test_ci_registry_permission_is_scoped_to_jobs, test_ci_never_prints_secrets
+R18/R20: test_ci_registry_permission_is_scoped_to_jobs, test_ci_never_prints_secrets
 AC19: test_adr0023_has_ci_measurement_rows, test_adr0023_decision_quotes_trigger_and_outcome,
       test_adr0023_records_date_sha_and_uncompressed_size,
       test_adr0023_render_measurements_recorded
@@ -26,9 +25,10 @@ AC20: test_readme_deploy_section_lists_scripts, test_resume_map_m0b_rows_have_no
 R24:  test_readme_deploy_section_describes_2g_gate_and_report_only_smokes
 AC21: test_adr0023_records_health_timeouts
 AC22: test_adr0022_describes_amd64_build_not_multi_arch
-AC23: test_render_yaml_declares_service_settings, test_render_yaml_contains_no_dsn
 AC24: test_adr0023_notes_app_init_is_part_of_cold_start,
       test_adr0023_render_app_init_seconds_recorded
+render.yaml and the Render hook were removed by spec 05 (Azure VM); the deploy job is covered
+by test_azure_deploy_repo_acceptance.py.
 """
 
 import fnmatch
@@ -394,22 +394,6 @@ def test_smoke_script_disables_swap_and_checks_oom() -> None:
     assert "{{.State.OOMKilled}}" in script
 
 
-# R18, R20
-def test_ci_deploy_runs_after_ci_on_main_with_secret_hook() -> None:
-    deploy = job("deploy")
-
-    needs = re.search(r"needs:\s*\[([^\]]*)\]", deploy)
-    assert needs
-    assert {n.strip() for n in needs.group(1).split(",")} >= {"backend", "frontend", "image"}
-    assert "github.event_name == 'push'" in deploy
-    assert "refs/heads/main" in deploy
-    assert "secrets.RENDER_DEPLOY_HOOK_URL" in deploy
-    assert "imgURL" in deploy
-    assert "${GITHUB_SHA}" in deploy
-    # No hook configured (no Render service): warn and skip, don't fail the run on main.
-    assert re.search(r"::warning::RENDER_DEPLOY_HOOK_URL not set[^\n]*\n\s*exit 0\b", deploy)
-
-
 # Security: least privilege (only registry jobs get packages: write)
 def test_ci_registry_permission_is_scoped_to_jobs() -> None:
     header = ci().split("\njobs:", 1)[0]
@@ -426,33 +410,13 @@ def test_ci_never_prints_secrets() -> None:
 
     assert "set -x" not in text
     assert not re.search(r"curl[^\n]*\s-v\b", text)
-    assert not re.search(r"(echo|printf)[^\n]*\$\{?RENDER_DEPLOY_HOOK_URL", text)
-
-
-# ---------- render.yaml (AC23, R19) ----------
-
-
-def render_yaml() -> str:
-    return read("render.yaml")
-
-
-# AC23 (R19)
-def test_render_yaml_declares_service_settings() -> None:
-    text = render_yaml()
-
-    assert re.search(r"^\s+plan:\s*free\s*$", text, flags=re.MULTILINE)
-    assert re.search(r"^\s+healthCheckPath:\s*/health\s*$", text, flags=re.MULTILINE)
-    assert re.search(r"key:\s*APP_ENV\s*\n\s+value:\s*production", text)
-    for key in ("CORS_ORIGINS", "SPIKE_ENABLED", "RERANKER_ENABLED"):
-        assert re.search(rf"- key:\s*{key}\b", text), f"{key} not declared"
-
-
-# AC23 (R19, R20: the DSN never enters the repo)
-def test_render_yaml_contains_no_dsn() -> None:
-    text = render_yaml()
-
-    assert not re.search(r"postgres(ql)?(\+\w+)?://", text), "a DSN is committed in render.yaml"
-    assert "neon.tech" not in text
+    # The deploy key is written to a file with printf (spec 05, R21), never echoed to the log.
+    assert not re.search(r"echo[^\n]*DEPLOY_SSH_KEY", text)
+    assert all(
+        '> "$RUNNER_TEMP/deploy_key"' in line
+        for line in text.splitlines()
+        if re.search(r"printf[^\n]*DEPLOY_SSH_KEY", line)
+    )
 
 
 # ---------- ADR-0023 measurements and decision (AC19, AC21, AC24) ----------

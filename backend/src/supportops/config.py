@@ -55,7 +55,7 @@ class Settings(BaseSettings):
     reranker_enabled: bool = True
     # Where fastembed models live; the image bakes them into /app/.models.
     models_dir: Path = Path(".models")
-    # Caps onnxruntime threads (ADR-0009); Render free has 0.1 CPU, so production sets 1.
+    # Caps onnxruntime threads (ADR-0009); production sets 2, the VM's vCPU count.
     onnx_threads: int = Field(default=4, ge=1)
     # Commit SHA baked in by the image build, so /spike can say which build was measured.
     git_sha: str | None = None

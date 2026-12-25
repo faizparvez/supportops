@@ -7,7 +7,7 @@ A multi-tenant AI customer-support platform (portfolio demo). Businesses upload 
 - Roadmap: [`docs/02-roadmap.md`](docs/02-roadmap.md)
 - Decisions (ADRs): [`docs/adr/`](docs/adr/README.md)
 
-**Status:** M3 (RAG chat). Enter the Veloura Outfitters demo with one click, as a customer with a private copy of the sample orders or as an admin who sees the store's indexed policy documents. Customers can ask policy questions in a chat that streams answers with citations to the store's documents, or says it couldn't find the answer and offers a person. The upload admin can sign in with a password and upload Markdown or PDF files. Nothing is hosted yet: the app runs locally and in CI until the Oracle deploy.
+**Status:** M3 (RAG chat). Enter the Veloura Outfitters demo with one click, as a customer with a private copy of the sample orders or as an admin who sees the store's indexed policy documents. Customers can ask policy questions in a chat that streams answers with citations to the store's documents, or says it couldn't find the answer and offers a person. The upload admin can sign in with a password and upload Markdown or PDF files. Production runs on one Azure VM, deployed from `main` by CI (see "Deploy").
 
 ## Repository layout
 
@@ -92,13 +92,13 @@ Use two terminals.
 venv/Scripts/python -m uvicorn supportops.main:app --reload --reload-dir backend/src \
   --loop supportops.eventloop:selector_loop --no-proxy-headers
 
-# SPA on http://localhost:5173
+# SPA on http://localhost:5173/app/
 cd frontend && npm run dev
 ```
 
 In development the API doesn't run the ingestion worker (`WORKER_IN_PROCESS` is false), so an upload stays `queued` until you index it: run `venv/Scripts/python -m supportops.jobs --drain` (process what is queued, then exit), or `venv/Scripts/python -m supportops.jobs` to keep polling until Ctrl+C. Outside development the worker runs inside the API and an upload wakes it.
 
-Open <http://localhost:5173>. The Vite dev server forwards API paths to port 8000, so the browser sees a single origin, as it will in production (ADR-0024).
+Open <http://localhost:5173/app/> (`/` redirects there: the SPA lives under `/app`, as in production). The Vite dev server forwards API paths to port 8000, so the browser sees a single origin, as it will in production (ADR-0024).
 
 The chat needs `GROQ_API_KEY` (and, for the fallback, `GOOGLE_API_KEY`) in `.env`; without a Groq key `POST /chat/...` answers 503. Open the chat from the orders page (`/app/chat`).
 
@@ -144,7 +144,7 @@ venv/Scripts/python -m alembic -c backend/alembic.ini upgrade head
 venv/Scripts/python -m alembic -c backend/alembic.ini revision -m "add tenants"   # new empty revision
 ```
 
-The URL comes from `DATABASE_URL`, never from `alembic.ini`.
+The URL comes from `DATABASE_URL`, never from `alembic.ini`. Production (`prod`) is migrated from the laptop **before** the feature that needs it is merged: see the runbook's [Migrations before merge](docs/runbook-azure-vm.md#migrations-before-merge).
 
 ## Dependencies
 
@@ -169,17 +169,17 @@ The URL comes from `DATABASE_URL`, never from `alembic.ini`.
 
 ## Deploy
 
-**Nothing is hosted yet.** No Render service was ever created (the deploy hook secret was never set), and the Oracle deploy follows M2 (ADR-0023, revised 2026-12-21). The steps below describe the Render pipeline as built; the CI `deploy` job skips the Render hook with a warning. The plan was for the API to run on Render's free plan as a Docker image, never built by Render: it runs the exact image CI tested.
+Production is one Azure VM (Ubuntu 24.04, `amd64`) running Docker Compose: the `app` container (the exact image CI tested, addressed by commit SHA) and Caddy (automatic HTTPS for the domain). FastAPI serves the built SPA under `/app` from the same origin (ADR-0024). The decision is [ADR-0025](docs/adr/0025-azure-vm-host.md); building, operating and repairing the VM is in the [runbook](docs/runbook-azure-vm.md).
 
-1. **Every PR and push:** the `image` job in `ci.yml` builds the `linux/amd64` image (deps from `uv.lock`, models baked in, non-root user) and runs `scripts/smoke_container.sh` three times:
-   - **Gate:** under `--memory 2g` with the reranker on. It must pass with no OOM kill, or the job fails. 2g is a stand-in until the Oracle feature sets the VM's real limit.
-   - **Report-only:** twice under `--memory 512m` (Render's free plan), first with the reranker on, then off. These runs never fail the job. They record their memory numbers, or `OOM-killed`, in the job summary. ADR-0023's trigger fired here: the full stack does not fit 512 MiB, so an Oracle Always Free deploy is planned, now after M2.
+1. **Every PR and push:** the `image` job in `ci.yml` builds the `linux/amd64` image (deps from `uv.lock`, models baked in, the SPA built in a separate Node stage, non-root user), checks the VM's `deploy/compose.yaml` (`scripts/check_compose.sh`), and runs `scripts/smoke_container.sh` three times:
+   - **Gate:** under `--memory 2g` with the reranker on. It must pass with no OOM kill, or the job fails. 2g is the VM's real container limit (`mem_limit` and `memswap_limit` in `deploy/compose.yaml`).
+   - **Report-only:** twice under `--memory 512m`, first with the reranker on, then off. These runs never fail the job. They record their memory numbers, or `OOM-killed`, in the job summary, against the 512 MiB Render free limit that ADR-0023 measured (the full stack doesn't fit it, which is why the host is a VM).
 
    The memory rows and image size appear in the job summary.
-2. **Push to `main`:** the image is pushed to GHCR as `ghcr.io/<owner>/supportops:<sha>`. When every job is green, the `deploy` job retags it as `:latest` and calls the Render deploy hook (secret `RENDER_DEPLOY_HOOK_URL`) with that SHA tag.
-3. **Render** runs the service from `render.yaml` (Blueprint). Secrets and flags (`JWT_SECRET`, `IP_HASH_SECRET`, `SPIKE_ENABLED`, `RERANKER_ENABLED`) are set in the Render dashboard, never in the repo. Set the two secrets **before** deploying: outside development the API refuses to start without them. The image sets `APP_ENV=production`, so a host that forgets `APP_ENV` still gets Secure cookies and the secret checks. Local runs get `development` from `.env`, and `scripts/smoke_container.sh` passes `APP_ENV=development` explicitly. Render has no database URL for now, so `/health` says `not_configured` and login gives 503.
+2. **Push to `main`:** the image is pushed to GHCR as `ghcr.io/<owner>/supportops:<sha>` (the package is public, so the VM pulls with no credential). When every job is green, the `deploy` job sends that SHA over SSH to a key whose forced command is `deploy/deploy.sh`. The script checks the secrets file, pulls, restarts `app`, waits for `/health` with `"db":"ok"` inside the container, confirms the image, and rolls back to the previous SHA if anything fails. The job then checks `https://<domain>/health` from outside. Without the five deploy settings (runbook, step 9) the job warns and skips.
+3. **On the VM:** secrets live only in `/etc/supportops/app.env` (mode `600`, single-quoted values, never `DATABASE_URL`). The image sets `APP_ENV=production`, so a host that forgets `APP_ENV` still gets Secure cookies and the secret checks. Local runs get `development` from `.env`, and `scripts/smoke_container.sh` passes `APP_ENV=development` explicitly.
 
-One-time setup after the first `main` run: in GitHub → Packages, set the `supportops` package to **public** (GHCR packages start private and Render pulls without credentials). Then create the service from the Blueprint, set the env vars, and save its deploy hook URL as the `RENDER_DEPLOY_HOOK_URL` Actions secret.
+The Compose file, Caddyfile and deploy script are copied to the VM by hand when they change (runbook, step 6); CI only ever sends a SHA. Rollback is one command on the VM (runbook, "Manual rollback").
 
 Scripts (Git Bash, from the repo root):
 
@@ -187,30 +187,13 @@ Scripts (Git Bash, from the repo root):
 bash scripts/check_wheels.sh                       # cp313 wheels resolve for Windows, linux/amd64, linux/arm64
 bash scripts/download_models.sh                    # fastembed models into .models/ (MODELS_DIR); skips ones present
 bash scripts/measure_rss.sh <base-url> [label] [--header]   # one Markdown row of /spike memory, PASS/FAIL vs 460.8 MiB
-bash scripts/measure_cold_start.sh <base-url>      # seconds until /health answers (run after 16+ idle minutes on Render)
+bash scripts/measure_cold_start.sh <base-url>      # seconds until /health answers (after the host has been idle)
+bash scripts/check_spa_base.sh frontend/dist       # every built asset URL starts with /app/
+bash scripts/check_compose.sh <image>              # CI: deploy/compose.yaml limits, ports, env_file (needs Docker)
 ```
 
-`measure_rss.sh` needs the memory spike on (`SPIKE_ENABLED=true`): locally, start the API with `SPIKE_ENABLED=true` and no `--reload`. On Windows the memory fields print `n/a` (no `/proc`); real numbers come from CI and Render.
+`measure_rss.sh` needs the memory spike on (`SPIKE_ENABLED=true`): locally, start the API with `SPIKE_ENABLED=true` and no `--reload`. On Windows the memory fields print `n/a` (no `/proc`); real numbers come from CI. On the VM, memory is measured from the container's cgroup instead (runbook, "Measurements").
 
 ## Production database setup
 
-Done once, as part of the Oracle deploy. Until then the `prod` branch stays empty.
-
-1. **Create the app role** on the `prod` branch, in Neon's SQL editor, with its own password. It must exist before the migration, which checks that it can't bypass RLS.
-   ```sql
-   CREATE ROLE supportops_app LOGIN PASSWORD '<long random password>'
-     NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
-   ```
-2. **Migrate and seed** from your machine. Real environment variables override `.env`, so this shell, and only this one, points at `prod`. `read -rs` keeps the values off the screen and out of the shell history.
-   ```bash
-   export APP_ENV=production CORS_ORIGINS='[]'
-   read -rs -p "Owner URL of prod: " DATABASE_URL && export DATABASE_URL
-   read -rs -p "Upload admin password (20+ characters): " SEED_ADMIN_PASSWORD && export SEED_ADMIN_PASSWORD
-
-   venv/Scripts/python -m alembic -c backend/alembic.ini upgrade head
-   venv/Scripts/python -m supportops.seed
-   ```
-   The seed documents are only queued here: the worker inside the API indexes them once it starts.
-   Both commands load the same settings as the API. With `APP_ENV=production` they therefore also need `JWT_SECRET` and `IP_HASH_SECRET` (at least 32 bytes each), from `.env` or the environment, although they don't use them.
-3. **Configure the host:** `APP_ENV=production` (already the image's default), `APP_DATABASE_URL` (the `supportops_app` URL), and new values for `JWT_SECRET` and `IP_HASH_SECRET`. Never give the host `DATABASE_URL`. Set `TRUSTED_PROXY_COUNT` to the number of proxies in front of the API, or every visitor shares one demo limit.
-4. **Check:** `/health` says `"db":"ok"`, and "Try as customer" shows the sample orders. Close the shell from step 2.
+Moved to the runbook: [Production database setup](docs/runbook-azure-vm.md#production-database-setup) (the `supportops_app` role, migrating and seeding `prod` from the laptop with the owner URL entered by `read -rs`, and the checks).

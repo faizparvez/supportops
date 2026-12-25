@@ -59,7 +59,7 @@
   - Verify: CI → the `image` job is green, with T7's AC1 step, the existing 2g gating smoke, and T14's compose check logging every assertion as passed. Then tick T7 and T14
 
 ## Phase 3: CI deploy job, Render removal, runbook, records and rehearsal (R15, R16, R19, R21-R31)
-- [ ] **T15** Write the failing repo-acceptance tests for the workflow (AC15, AC16, and the static part of AC21):
+- [x] **T15** Write the failing repo-acceptance tests for the workflow (AC15, AC16, and the static part of AC21):
   - `deploy` job `needs: [backend, frontend, image]`, the `main`-push condition, `concurrency` with group `deploy-production` and `cancel-in-progress: false`
   - workflow `cancel-in-progress` excludes `refs/heads/main`
   - a settings step that prints `::warning::` and exits 0
@@ -70,11 +70,11 @@
 
   — Files: `backend/tests/unit/test_azure_deploy_repo_acceptance.py` — Serves: R15, R16, R19, R21, R22
   - Verify: `venv/Scripts/python -m pytest backend/tests/unit/test_azure_deploy_repo_acceptance.py` → the new tests fail, and the AC13 tests still pass
-- [ ] **T16** Rewrite the `deploy` job as in the design: the settings check (warning, `ready` output), the SSH files written under `umask 077`, `ssh -T … "$GITHUB_SHA"`, the public `/health` retry (12×5 s, 200 plus `"db":"ok"`), and `always()` cleanup. Set `permissions: contents: read`, with no checkout. Change the workflow concurrency to `cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}`. Remove the Render hook step, `RENDER_DEPLOY_HOOK_URL` and the `:latest` retag. Delete `test_ci_deploy_runs_after_ci_on_main_with_secret_hook`, and change `test_ci_never_prints_secrets` to forbid `echo`/`printf` of `DEPLOY_SSH_KEY` — Files: `.github/workflows/ci.yml`, `backend/tests/unit/test_m0b_repo_acceptance.py` — Serves: R15, R16, R19, R21, R22
+- [x] **T16** Rewrite the `deploy` job as in the design: the settings check (warning, `ready` output), the SSH files written under `umask 077`, `ssh -T … "$GITHUB_SHA"`, the public `/health` retry (12×5 s, 200 plus `"db":"ok"`), and `always()` cleanup. Set `permissions: contents: read`, with no checkout. Change the workflow concurrency to `cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}`. Remove the Render hook step, `RENDER_DEPLOY_HOOK_URL` and the `:latest` retag. Delete `test_ci_deploy_runs_after_ci_on_main_with_secret_hook`, and change `test_ci_never_prints_secrets` to forbid `echo`/`printf` of `DEPLOY_SSH_KEY` — Files: `.github/workflows/ci.yml`, `backend/tests/unit/test_m0b_repo_acceptance.py` — Serves: R15, R16, R19, R21, R22
   - Verify: `venv/Scripts/python -m pytest backend/tests/unit/test_azure_deploy_repo_acceptance.py backend/tests/unit/test_m0b_repo_acceptance.py` → all pass, except the `render.yaml` absence test and the "no `render` in `.github/`" test, which both pass only after T17 (the workflow comments that name Render are reworded there)
-- [ ] **T17** Remove Render: delete `render.yaml` and `test_render_yaml.py`; delete `test_render_yaml_*` in the m0b and m1 repo-acceptance files; reword the comments that name Render as the deploy target, and describe 2g as the VM's container limit, not a stand-in — Files: `render.yaml` (deleted), `backend/tests/unit/test_render_yaml.py` (deleted), `backend/tests/unit/test_m0b_repo_acceptance.py`, `backend/tests/unit/test_m1_repo_acceptance.py`, `backend/src/supportops/config.py`, `backend/src/supportops/api/health.py`, `.env.example`, `scripts/smoke_container.sh`, `.github/workflows/ci.yml` (comments) — Serves: R22
+- [x] **T17** Remove Render: delete `render.yaml` and `test_render_yaml.py`; delete `test_render_yaml_*` in the m0b and m1 repo-acceptance files; reword the comments that name Render as the deploy target, and describe 2g as the VM's container limit, not a stand-in — Files: `render.yaml` (deleted), `backend/tests/unit/test_render_yaml.py` (deleted), `backend/tests/unit/test_m0b_repo_acceptance.py`, `backend/tests/unit/test_m1_repo_acceptance.py`, `backend/src/supportops/config.py`, `backend/src/supportops/api/health.py`, `.env.example`, `scripts/smoke_container.sh`, `.github/workflows/ci.yml` (comments) — Serves: R22
   - Verify: `venv/Scripts/python -m pytest -m "not integration"` → all pass, including the `render.yaml` absence and "no `render` in `.github/`" tests left failing at T16 (ADR-0023's T25 tests still skip); `venv/Scripts/python -m ruff check .` → clean
-- [ ] **T18** Write runbook part 1 (`docs/runbook-azure-vm.md`), following the design's conventions (each block labelled `as azureuser` or `as deploy`; all commands bash):
+- [x] **T18** Write runbook part 1 (`docs/runbook-azure-vm.md`), following the design's conventions (each block labelled `as azureuser` or `as deploy`; all commands bash):
   - the Azure NSG (22/80/443 only, with a note that Docker bypasses `ufw`), a static IP and the DNS `A` record (set before the first Caddy start)
   - Docker Engine and the Compose plugin from Docker's apt repo, and the `deploy` user (with a note that the `docker` group is root-equivalent)
   - the 2 GB swap file in `/etc/fstab`; `unattended-upgrades` plus the `/var/run/reboot-required` check; password SSH login disabled
@@ -85,7 +85,7 @@
 
   — Files: `docs/runbook-azure-vm.md` — Serves: R12, R13, R16, R17, R23, R31
   - Verify: `venv/Scripts/python -m pytest backend/tests/unit/test_azure_deploy_repo_acceptance.py` → pass (no regressions); the AC29 items (scp command, copy rule, `sha256sum`) are present
-- [ ] **T19** Write runbook part 2:
+- [x] **T19** Write runbook part 2:
   - "Production database setup", moved from the README: the `supportops_app` role; migrate and seed from the laptop with the owner URL entered by `read -rs`; the `"db":"ok"` and sample-orders checks; documents reaching `indexed`
   - the manual rollback command (R25)
   - "Migrations before merge": the `read -rs` step, `alembic -c backend/alembic.ini upgrade head`, the keep-the-old-code-working rule, and the head check
@@ -94,7 +94,7 @@
 
   Point `test_readme_explains_the_production_database` at the runbook section, and add the AC25 tests — Files: `docs/runbook-azure-vm.md`, `backend/tests/unit/test_m1_repo_acceptance.py`, `backend/tests/unit/test_azure_deploy_repo_acceptance.py` — Serves: R24, R25, R26, R30
   - Verify: `venv/Scripts/python -m pytest backend/tests/unit/test_m1_repo_acceptance.py backend/tests/unit/test_azure_deploy_repo_acceptance.py` → all pass
-- [ ] **T20** Write ADR-0025 (`Supersedes: ADR-0023 (host decision)`):
+- [x] **T20** Write ADR-0025 (`Supersedes: ADR-0023 (host decision)`):
   - the options and why Oracle ARM was dropped; VM size, region and `amd64`
   - the monthly price from Azure's pricing page (cited). Never invent a price: if the page lists no India South Central price for the VM size, write "estimate $24-37/month, to be replaced by the measured cost" instead. Then the Azure for Students credit, the $40 budget with 50/75/100% alerts, the projected run-out date, and "stop the VM, never pay-as-you-go"
   - Compose + Caddy, the forced-command push deploy, the health-gated rollback, and the SHA state files
@@ -102,7 +102,7 @@
 
   Add a status line to ADR-0023 (added lines only), revise ADR-0022's "`arm64` added with an Oracle switch" line, list 0025 in the index, and add the AC26 tests — Files: `docs/adr/0025-azure-vm-host.md`, `docs/adr/0023-deployment-render-oracle.md`, `docs/adr/0022-ci-github-actions.md`, `docs/adr/README.md`, `backend/tests/unit/test_azure_deploy_repo_acceptance.py` — Serves: R27
   - Verify: `venv/Scripts/python -m pytest backend/tests/unit/test_azure_deploy_repo_acceptance.py` → all pass
-- [ ] **T21** Update the docs and add the AC27 tests:
+- [x] **T21** Update the docs and add the AC27 tests:
   - README: the Deploy section describes the VM pipeline; the dev URL becomes `http://localhost:5173/app/`; "Production database setup" becomes a link to the runbook; add a link to "Migrations before merge"
   - roadmap: this feature replaces the Oracle entry, and the `arm64` build dropped out; update M9's deploy task
   - architecture: the host label and the risk row

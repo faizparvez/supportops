@@ -12,7 +12,7 @@ flowchart LR
     subgraph Browser
         SPA[Vite + React SPA<br/>served by FastAPI, one origin]
     end
-    subgraph API["FastAPI container (Oracle VM after M2; nothing hosted yet)"]
+    subgraph API["FastAPI container (Azure VM, behind Caddy; ADR-0025)"]
         R[API routers<br/>auth, demo, orders, documents, conversations + chat SSE]
         CH[Chat handler<br/>linear in M3, graph from M4]
         AUTH[Auth dependency<br/>JWT cookie → Principal]
@@ -428,11 +428,11 @@ All reads come from our own tables under RLS, never from Langfuse:
 
 | Risk | Where | Mitigation |
 |---|---|---|
-| **⚠ Render RAM** (512 MB per third-party reports, unconfirmed) with LangGraph, Presidio + spaCy, two ONNX models | API container | M0b memory spike with the real dependency set, reranker on and off; switch to Oracle (arm64 build then) if RSS > ~90% of the confirmed limit or any OOM kill (ADR-0023) |
+| **⚠ Container RAM** with LangGraph, Presidio + spaCy, two ONNX models and the in-process worker | API container | M0b measured it (it didn't fit Render's 512 MiB, ADR-0023). The Azure VM's `app` container is capped at 2 GiB with no swap, the same limit the CI gating smoke enforces (reranker on); real-traffic memory is recorded in ADR-0025 |
 | **⚠ Groq token limits** (e.g. 200K TPD on one model): **an estimate of ~30-35 turns/day per model**, from ~3K tokens/call × 2 calls/turn. To be measured in M3 from `llm_calls` | Chat, evals | Token budget per call, 80% headroom, Gemini fallback, per-environment keys, cached eval responses |
 | **⚠ Prompt Guard 30 RPM** | Ingestion, chat | Token bucket with chat priority; heuristic fallback at chat time; slow ingestion is acceptable |
 | **⚠ Neon 1 GB** | Checkpoints, vectors | Prune checkpoints to latest N per thread; delete expired demo users; 384-dim vectors |
 | **⚠ Neon cold start** (scale to zero after 5 min) | First request | Waking banner; health check warms DB |
 | **⚠ Langfuse 50k units/month** | Traces | Dev/eval only until M6, then sampled production traces |
-| **⚠ Laptop CPU** (15 W i5) | Embedding, eval runs | Cap onnxruntime threads at 4; small corpus; no Docker Desktop (images built in CI or on Render) |
+| **⚠ Laptop CPU** (15 W i5) | Embedding, eval runs | Cap onnxruntime threads at 4; small corpus; no Docker Desktop (images built only in CI) |
 | psycopg async on Windows | Dev | Selector event loop; smoke test in M0a |

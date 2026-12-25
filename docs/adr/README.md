@@ -26,8 +26,9 @@ Each significant technical decision is recorded here using [`0000-template.md`](
 | [0020](0020-evaluation-harness-ragas.md) | Own eval harness + Ragas | Accepted |
 | [0021](0021-testing-pytest-ruff-mypy.md) | pytest, ruff, mypy; Vitest | Accepted |
 | [0022](0022-ci-github-actions.md) | GitHub Actions CI with pgvector service container | Accepted (public repo confirmed) |
-| [0023](0023-deployment-render-oracle.md) | Render free primary, Oracle Always Free fallback | Accepted (revised: amd64 only, image built in CI; no Render service created, Oracle after M2) |
+| [0023](0023-deployment-render-oracle.md) | Render free primary, Oracle Always Free fallback | Host decision superseded by 0025 (health contract and image rules still apply) |
 | [0024](0024-same-origin-spa-lax-cookie.md) | Same-origin SPA, `SameSite=Lax` cookie, session-bound CSRF token | Accepted (supersedes 0012's cookie section) |
+| [0025](0025-azure-vm-host.md) | Azure VM host, deployed by SHA over a forced-command SSH key | Accepted (supersedes 0023's host decision) |
 
 "Default" means the ADR rests on an open question the author hasn't answered yet. It is revisited if the answer differs.
 
@@ -38,3 +39,5 @@ Each significant technical decision is recorded here using [`0000-template.md`](
 **Revision 2026-12-20 (M1, auth and tenant isolation):** 0024 supersedes 0012's cookie section and changes the cross-origin and Cloudflare Pages lines in 0003 and 0023. 0013 now handles a missing or empty tenant setting, and 0018 counts the demo cap on `users`.
 
 **Revision 2026-12-21 (M2, document ingestion):** 0004 keeps upload bytes in Postgres only until a document is indexed or failed. 0006 defers the lease heartbeat. 0023 records that no Render service was ever created and that the Oracle migration now follows M2; its host decision is unchanged.
+
+**Revision 2026-12-25 (spec 05, Azure VM deploy):** 0025 supersedes 0023's host decision: an `amd64` Azure VM running Compose and Caddy, deployed by SHA over a forced-command SSH key with a health-gated rollback. 0023 gains a status line and is otherwise unchanged. 0022 drops the planned `arm64` build.

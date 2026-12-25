@@ -2,6 +2,7 @@
 
 - **Status:** Accepted. Public GitHub repo confirmed by the author 2026-11-28.
 - **Date:** 2026-11-28
+- **Revised:** 2026-12-25 (spec 05: the host is an `amd64` Azure VM (ADR-0025), so the planned `arm64` build is dropped; the CI `deploy` job sends the SHA to the VM over SSH instead of calling a Render hook.)
 - **Revised:** 2026-12-15 (M0b: the image check is a `linux/amd64` build plus a container smoke test under a 512 MiB cap; `arm64` is added only with an Oracle switch, ADR-0023.)
 
 ## Context
@@ -23,7 +24,7 @@ Use **GitHub Actions**:
   - integration and **isolation** tests against a `pgvector/pgvector:pg17` service container
   - the deterministic eval smoke run (ADR-0020)
   - frontend lint, types and Vitest
-  - a `linux/amd64` image build and container smoke tests, no swap: a 2g gating smoke (reranker on) + 512m report-only smokes (reranker on and off); `arm64` added with an Oracle switch (ADR-0023)
+  - a `linux/amd64` image build and container smoke tests, no swap: a 2g gating smoke (reranker on) + 512m report-only smokes (reranker on and off); no `arm64` build, because the host is an `amd64` Azure VM (ADR-0025)
 - **Manual or nightly:** the full LLM-judged eval, using repository secrets for LLM keys.
 - uv dependency caching keeps runs fast.
 

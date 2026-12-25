@@ -1,6 +1,7 @@
 # ADR-0023: Render free as primary host, Oracle Always Free VM as fallback
 
 - **Status:** Accepted (chosen by the author)
+- **Status (2026-12-25):** Host decision superseded by [ADR-0025](0025-azure-vm-host.md) (Azure VM, `amd64`, deployed by SHA over SSH). Render and the Oracle fallback are no longer the plan; the health check contract, the image rules and the measurements below still apply. The text below is not rewritten.
 - **Date:** 2026-11-28
 - **Revised:** 2026-11-28 (verification review: Render's 512 MB marked unconfirmed; it becomes a pre-milestone check)
 - **Revised:** 2026-11-28 (plan 02: image is `linux/amd64` only for now and is built in GitHub Actions or on Render, never locally; `arm64` is added only if we switch to Oracle. The memory spike, milestone M0b, loads the real dependency set with the reranker on and off.)
