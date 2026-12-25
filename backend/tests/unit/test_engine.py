@@ -71,7 +71,7 @@ def test_unusable_url_is_a_config_error_logged_without_the_url(
 
 
 def test_build_engine_hides_parameters_and_fails_fast(monkeypatch: pytest.MonkeyPatch) -> None:
-    """hide_parameters keeps emails and hashes out of tracebacks; the timeout bounds /health."""
+    """hide_parameters keeps emails and hashes out of tracebacks; timeouts end dead connections."""
     seen: dict[str, Any] = {}
     monkeypatch.setattr(
         "supportops.db.engine.create_async_engine", lambda url, **kw: seen.update(url=url, **kw)
@@ -81,7 +81,17 @@ def test_build_engine_hides_parameters_and_fails_fast(monkeypatch: pytest.Monkey
 
     assert seen["hide_parameters"] is True
     assert seen["pool_pre_ping"] is True
-    assert seen["connect_args"] == {"connect_timeout": CONNECT_TIMEOUT_SECONDS}
+    # 10 s: a cold Neon compute took 2.1 s on the VM, too close to the old 3 s. TCP keepalives and
+    # tcp_user_timeout make a silently dropped connection fail in about 10 s instead of hanging.
+    assert CONNECT_TIMEOUT_SECONDS == 10
+    assert seen["connect_args"] == {
+        "connect_timeout": 10,
+        "keepalives": 1,
+        "keepalives_idle": 60,
+        "keepalives_interval": 10,
+        "keepalives_count": 3,
+        "tcp_user_timeout": 10000,
+    }
 
 
 def test_require_engine_returns_the_apps_engine() -> None:

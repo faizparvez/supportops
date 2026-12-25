@@ -11,8 +11,23 @@ from supportops.config import Settings
 
 logger = logging.getLogger(__name__)
 
-# 3 s, under /health's 4 s overall bound and Render's 5 s health-check timeout (R25).
-CONNECT_TIMEOUT_SECONDS = 3
+# 10 s: a cold Neon compute took 2.1 s to accept the first connection on the VM, too close to
+# the old 3 s. /health keeps its own 4 s bound, so it may say "db": "error" while Neon wakes;
+# the deploy probe retries.
+CONNECT_TIMEOUT_SECONDS = 10
+
+# libpq options for every connection. Keepalives (first probe after 60 s idle, then every 10 s,
+# 3 misses) find a connection that vanished while idle in the pool; tcp_user_timeout (ms) ends a
+# connection whose sent data goes unacknowledged for 10 s. Either way a silently dropped
+# connection fails in about 10 s instead of hanging until the OS gives up.
+CONNECT_ARGS = {
+    "connect_timeout": CONNECT_TIMEOUT_SECONDS,
+    "keepalives": 1,
+    "keepalives_idle": 60,
+    "keepalives_interval": 10,
+    "keepalives_count": 3,
+    "tcp_user_timeout": 10_000,
+}
 
 
 def to_libpq_url(sqlalchemy_url: str) -> str:
@@ -32,7 +47,7 @@ class Database:
 def build_engine(url: str) -> AsyncEngine:
     """Create an engine with the options every connection to Neon needs. Opens no connection."""
     # pool_pre_ping: Neon suspends idle compute, so stale connections are common.
-    # connect_timeout (libpq, seconds): fail fast instead of hanging on an unreachable host.
+    # CONNECT_ARGS: bounded connect, and dead connections detected (see above).
     # hide_parameters: SQL errors are logged, and bound values hold emails and password hashes.
     return create_async_engine(
         url,
@@ -40,7 +55,7 @@ def build_engine(url: str) -> AsyncEngine:
         pool_size=5,
         max_overflow=5,
         hide_parameters=True,
-        connect_args={"connect_timeout": CONNECT_TIMEOUT_SECONDS},
+        connect_args=CONNECT_ARGS,
     )
 
 

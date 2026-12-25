@@ -1,4 +1,4 @@
-"""Liveness/readiness endpoint used by the frontend, CI and Render's health check."""
+"""Liveness/readiness endpoint used by the frontend, CI and the deploy script's health gate."""
 
 import asyncio
 import logging
@@ -14,8 +14,9 @@ from supportops.db.engine import Database, ping
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["health"])
 
-# Render's health check times out after 5 s (R25). 4 s overall sits above the engine's 3 s
-# connect_timeout and still leaves headroom, so /health always answers 200 in time.
+# The deploy script's probe waits 6 s per request (spec 05). This 4 s bound, not the engine's
+# 10 s connect_timeout, caps the answer: while a cold Neon wakes, /health says "db": "error"
+# in time and the probe asks again.
 PING_TIMEOUT_SECONDS = 4
 
 DbStatus = Literal["ok", "error", "not_configured"]
@@ -30,14 +31,15 @@ class HealthResponse(BaseModel):
 async def check_db(database: Database) -> DbStatus:
     """Report whether the database answers, without leaking error details to the client."""
     if database.config_error:
-        # Already logged at startup. It must be a "db": "error", not a 500 (Render would mark
-        # the whole service down).
+        # Already logged at startup. It must be a "db": "error", not a 500: /health always
+        # answers 200 with a db field (ADR-0023's contract).
         return "error"
     if database.engine is None:
         return "not_configured"
     try:
-        # Belt and braces over connect_timeout: a health probe must answer even if the DB hangs
-        # mid-query (Render marks the service down if /health itself times out).
+        # Shorter than connect_timeout on purpose: a health probe must answer even if the DB is
+        # slow to wake or hangs mid-query (the deploy probe would time out and could roll back a
+        # good image).
         async with asyncio.timeout(PING_TIMEOUT_SECONDS):
             await ping(database.engine)
     except Exception:

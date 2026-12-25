@@ -12,12 +12,12 @@
 #   gating (default)  any failed check or OOM kill exits 1 and fails the job
 #   REPORT_ONLY=1     the outcome is written to the summary (an OOM kill shows as "OOM-killed"
 #                     in the verdict cell) and the script exits 0. Used for the 512m runs, which
-#                     measure Render's limit but no longer gate CI since the trigger fired.
+#                     record the old Render free limit (ADR-0023) and gate nothing.
 #
 # Usage: bash scripts/smoke_container.sh <image> <true|false>
 #   $2            RERANKER_ENABLED for this run
 #   MEMORY_LIMIT  docker --memory value (default: 512m)
-#   ONNX_THREADS  onnxruntime threads (default: 1, the render.yaml production value)
+#   ONNX_THREADS  onnxruntime threads (default: 1, the value the M0b gate was set with)
 #   REPORT_ONLY   1 for report-only mode (default: 0)
 #   APP_DATABASE_URL  app-role DSN of the CI Postgres service (required; via --network host)
 # APP_ENV=development is passed explicitly: the image defaults to production, which would refuse
@@ -152,8 +152,8 @@ check "cgroup_* are numbers or null" \
     | all(type == "number" or type == "null")'
 echo "app_init_seconds=$(jq -r '.app_init_seconds' <<<"$spike")"
 
-# The row's percentages and verdict are against Render's 512 MiB (measure_rss.sh defaults), even
-# for a run with a larger cap: the question is always "would this fit Render free?".
+# The row's percentages and verdict are against 512 MiB (measure_rss.sh defaults: the Render
+# free limit ADR-0023 measured), even for a run with a larger cap, so rows stay comparable.
 threads="$(jq -r '.onnx_threads' <<<"$spike")"
 # Every command from here goes through `fail` or `|| true`: under `set -e` a bare failure would
 # exit non-zero with no row, which a report-only run must never do (R16).

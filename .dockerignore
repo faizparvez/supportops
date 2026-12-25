@@ -1,6 +1,6 @@
 # Allowlist: ignore everything, then let in only what the Dockerfile copies.
-# This keeps .env*, venv/, .venv/, .models/, node_modules/, frontend/, docs/ and caches out of the
-# build context, including any file added to the repo later.
+# This keeps .env*, venv/, .venv/, .models/, node_modules/, docs/ and caches out of the build
+# context, including any file added to the repo later.
 *
 !pyproject.toml
 !uv.lock
@@ -8,6 +8,19 @@
 !backend/src/**
 !scripts/download_models.sh
 
-# Re-exclude caches that the backend/src allowlist would otherwise let in.
+# The SPA build inputs (the `spa` stage). Only what `npm ci` and `npm run build` read.
+!frontend/package.json
+!frontend/package-lock.json
+!frontend/index.html
+!frontend/vite.config.ts
+!frontend/tsconfig*.json
+!frontend/src/**
+!frontend/public/**
+
+# Re-exclude what the allowlists above would otherwise let in: caches, local installs and builds,
+# and any env file anywhere (a frontend/.env.local must never reach the image).
 **/__pycache__
 **/*.py[cod]
+frontend/node_modules
+frontend/dist
+**/.env*

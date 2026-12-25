@@ -1,0 +1,16 @@
+# Caddy in front of the API (spec 05, R10, R11). Gets and renews the TLS certificate itself.
+# After copying a changed Caddyfile to the VM, restart caddy (docs/runbook-azure-vm.md).
+{
+	servers {
+		# HTTP/1.1 and HTTP/2 only: the network security group opens TCP 443, not UDP (HTTP/3).
+		protocols h1 h2
+	}
+}
+
+{$SITE_DOMAIN} {
+	# No `encode`: compression would buffer the chat's SSE stream. Caddy flushes
+	# text/event-stream responses at once by itself. No `trusted_proxies`: Caddy is the edge, so
+	# it writes X-Forwarded-For from the connection and the app trusts one hop
+	# (TRUSTED_PROXY_COUNT=1).
+	reverse_proxy app:10000
+}

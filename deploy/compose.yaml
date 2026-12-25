@@ -1,0 +1,43 @@
+# SupportOps on the Azure VM (spec 05, ADR-0025): the API and Caddy, nothing else.
+# Copied by hand to /opt/supportops/ (docs/runbook-azure-vm.md) and run by deploy.sh as the deploy
+# user. Compose reads the non-secret values below from /opt/supportops/.env
+# (deploy/compose.env.example); the secrets reach only `app`, through env_file.
+name: supportops
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+services:
+  app:
+    # Always an exact commit SHA, never :latest, so a rollback is just the previous SHA.
+    image: ${IMAGE_REPO:?set IMAGE_REPO in .env}:${APP_SHA:?set APP_SHA in .env}
+    # Secrets, single-quoted so `$` in a value is taken literally (R13). Not the project's .env,
+    # so Compose never interpolates them and Caddy never sees them.
+    env_file:
+      - path: ${APP_ENV_FILE:-/etc/supportops/app.env}
+    # The tested budget (2g gating smoke in CI). Equal limits = no swap for the container.
+    mem_limit: 2g
+    memswap_limit: 2g
+    restart: unless-stopped
+    logging: *logging
+    # No ports: only Caddy reaches it, on the Compose network (R12). No healthcheck: deploy.sh
+    # probes /health itself and decides on rollback.
+
+  caddy:
+    # Pinned patch tag (Docker Hub, official image). Update by hand, then restart caddy.
+    image: caddy:2.11.9
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # Certificates and ACME account: keep them across restarts (Let's Encrypt rate limits).
+      - caddy_data:/data
+      - caddy_config:/config
+    environment:
+      SITE_DOMAIN: ${SITE_DOMAIN:?set SITE_DOMAIN in .env}
+    restart: unless-stopped
+    logging: *logging
+
+volumes:
+  caddy_data: {}
+  caddy_config: {}

@@ -7,8 +7,8 @@ AC28 (R37): test_adr0024_records_same_origin_lax_and_csrf, test_adr0024_names_th
 AC29 (R39): test_every_setting_is_named_in_env_example, test_backend_never_reads_os_environ
 AC28 (R38): test_roadmap_has_conversations_and_messages_in_m3
 AC27 (R36): test_frontend_has_no_hardcoded_api_origin
-AC36 (R46): test_render_yaml_declares_both_secrets_without_values,
-            test_render_yaml_has_no_database_url, test_readme_explains_the_production_database
+AC36 (R46): test_readme_explains_the_production_database (render.yaml removed by spec 05; the
+            no-DATABASE_URL-on-the-host rule is enforced by deploy/deploy.sh)
 R12: test_set_config_is_only_in_the_session_module, test_tenant_context_is_never_session_level
 """
 
@@ -151,23 +151,6 @@ def test_frontend_has_no_hardcoded_api_origin() -> None:
     assert hits == []
 
 
-# ---------- Render (AC36, R46) ----------
-
-
-# AC36
-@pytest.mark.parametrize("name", ["JWT_SECRET", "IP_HASH_SECRET"])
-def test_render_yaml_declares_both_secrets_without_values(name: str) -> None:
-    entry = re.search(rf"- key: {name}\b.*\n((?: {{8}}.*\n?)+)", read("render.yaml"))
-
-    assert entry, f"{name} is not declared"
-    assert entry.group(1).split("#")[0].strip() == "sync: false"
-
-
-# AC36 (Render has no database until the Oracle deploy, and the API never gets the owner URL)
-def test_render_yaml_has_no_database_url() -> None:
-    assert not re.search(r"key:\s*\w*DATABASE_URL", read("render.yaml"))
-
-
 # ---------- Roadmap and README (AC28, AC36, R38) ----------
 
 
@@ -188,8 +171,10 @@ def test_roadmap_has_conversations_and_messages_in_m3() -> None:
 
 # AC36
 def test_readme_explains_the_production_database() -> None:
-    text = read("README.md")
-    section = text[text.index("## Production database setup") :]
+    # Moved to the runbook by spec 05 (R24); the README links to it.
+    text = read("docs/runbook-azure-vm.md")
+    start = text.index("### Production database setup")
+    section = text[start : text.index("\n### ", start + 1)]
 
     steps = ["CREATE ROLE supportops_app", "alembic", "supportops.seed"]
     positions = [section.index(step) for step in steps]

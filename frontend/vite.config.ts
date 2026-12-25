@@ -9,6 +9,10 @@ const API = 'http://127.0.0.1:8000'
 
 // https://vite.dev/config/
 export default defineConfig({
+  // The image serves the built SPA under /app (backend api/spa.py), so every built asset URL
+  // must start with /app/. scripts/check_spa_base.sh checks the build for this. The API paths
+  // below are absolute, which base doesn't rewrite.
+  base: '/app/',
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: { '@': path.resolve(import.meta.dirname, './src') },

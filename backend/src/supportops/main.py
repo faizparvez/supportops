@@ -1,6 +1,7 @@
 """FastAPI application factory and ASGI entrypoint (`supportops.main:app`)."""
 
 import asyncio
+import logging
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
@@ -11,6 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from supportops.api import auth, chat, demo, documents, health, orders, spike
+from supportops.api.spa import mount_spa, spa_is_built
 from supportops.auth.dependencies import require_csrf
 from supportops.chat.services import ChatServices
 from supportops.clock import Clock, get_clock
@@ -19,6 +21,8 @@ from supportops.db.engine import Database, open_database
 from supportops.demo.cleanup import cleanup_loop
 from supportops.jobs.worker import Worker
 from supportops.retrieval.models import ModelCache
+
+logger = logging.getLogger(__name__)
 
 WorkerFactory = Callable[[AsyncEngine], Worker]
 
@@ -116,6 +120,12 @@ def create_app(
     if settings.spike_enabled:
         # Not mounted at all when off, so /spike is a plain 404 (R10).
         app.include_router(spike.router)
+    # Last, after every API route: the SPA's routes all sit under /app, and registering them
+    # after the API keeps any API path from being answered by them (spec 05, R5).
+    if settings.spa_dir is not None and spa_is_built(settings.spa_dir):
+        mount_spa(app, settings.spa_dir)
+    elif settings.spa_dir is not None:
+        logger.warning("SPA_DIR is set but has no index.html: the SPA is not served")
     return app
 
 
