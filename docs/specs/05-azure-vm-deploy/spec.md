@@ -326,7 +326,7 @@ Each criterion is tagged **[before merge]** (checked on this branch: CI, tests, 
 - **Memory.** The `app` container's limit is 2 GiB with no swap, the same as the CI gate. The M0b gate peaked at 592 MiB with the reranker on (ADR-0023), and the in-process worker shares the embedder with the chat. The host has 3.8 GB for the OS, Docker, Caddy and the 2 GiB app, plus a 2 GB host swap file as a safety margin.
 - **Image.** `linux/amd64` only, built in GitHub Actions and never locally (ADR-0023, CLAUDE.md). The VM runs the byte-identical image CI tested, addressed by SHA.
 - **Same origin** (ADR-0024). Pages under `/app`, `SameSite=Lax` cookie, no credentialed CORS.
-- **Health contract** (ADR-0023). `/health` always returns 200 with a `db` field, bounded at 3 s connect and 4 s overall. The deploy check requires `"db":"ok"` within its own timeout, so a slow Neon wake-up is retried rather than rolled back at once.
+- **Health contract** (ADR-0023). `/health` always returns 200 with a `db` field, bounded at 4 s overall; connect timeout 10 s (ADR-0025). The deploy check requires `"db":"ok"` within its own timeout, so a slow Neon wake-up is retried rather than rolled back at once.
 - **Worker.** `APP_ENV=production` makes the worker run in-process with a 600 s poll (`resolve_worker_defaults`). Uploads wake it at once, so the long poll doesn't delay indexing and doesn't keep Neon awake. No separate worker service.
 - **Bash only.** Every script, runbook command and CI step is bash: Git Bash on the laptop, bash on the VM and the runner. Forward slashes and LF endings.
 - **Python 3.13 + uv; no new Python dependency is expected.** If one is added, check its cp313 wheels for `win_amd64`, `linux/amd64` and `linux/arm64` (CLAUDE.md).

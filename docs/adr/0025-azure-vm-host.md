@@ -2,6 +2,7 @@
 
 - **Status:** Accepted. Supersedes: ADR-0023 (host decision). ADR-0023's health check contract, image build rules and measurements still apply.
 - **Date:** 2026-12-25
+- **Revised:** 2026-12-25 (T23 idle check: the first login after Neon slept took 2.1 s against a 3 s connect timeout, so `db/engine.py` now connects with a 10 s timeout plus TCP keepalives and `tcp_user_timeout=10000`, and a silently dropped connection fails in about 10 s. `/health` keeps its 4 s bound and may report `"db":"error"` while Neon wakes; the deploy probe retries for 90 s.)
 
 ## Context
 

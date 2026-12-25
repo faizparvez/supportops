@@ -14,8 +14,9 @@ from supportops.db.engine import Database, ping
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["health"])
 
-# The deploy script's probe waits 6 s per request (spec 05). 4 s overall sits above the engine's
-# 3 s connect_timeout and still leaves headroom, so /health always answers 200 in time.
+# The deploy script's probe waits 6 s per request (spec 05). This 4 s bound, not the engine's
+# 10 s connect_timeout, caps the answer: while a cold Neon wakes, /health says "db": "error"
+# in time and the probe asks again.
 PING_TIMEOUT_SECONDS = 4
 
 DbStatus = Literal["ok", "error", "not_configured"]
@@ -36,8 +37,9 @@ async def check_db(database: Database) -> DbStatus:
     if database.engine is None:
         return "not_configured"
     try:
-        # Belt and braces over connect_timeout: a health probe must answer even if the DB hangs
-        # mid-query (the deploy probe would time out and could roll back a good image).
+        # Shorter than connect_timeout on purpose: a health probe must answer even if the DB is
+        # slow to wake or hangs mid-query (the deploy probe would time out and could roll back a
+        # good image).
         async with asyncio.timeout(PING_TIMEOUT_SECONDS):
             await ping(database.engine)
     except Exception:
