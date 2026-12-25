@@ -347,7 +347,7 @@ def test_runbook_production_database_uses_read_rs_and_the_app_role() -> None:
 
     assert "read -rs" in section
     assert "NOBYPASSRLS" in section
-    assert "grep -n 'DATABASE_URL='" in section
+    assert "sudo grep -o '^[A-Z_]*DATABASE_URL=' /etc/supportops/app.env" in section
 
 
 # R25: one command, through deploy.sh, with the recorded previous SHA.
@@ -364,7 +364,10 @@ def test_runbook_rollback_goes_through_deploy_sh() -> None:
 def test_runbook_copies_deploy_files_by_hand_and_checks_hashes() -> None:
     text = RUNBOOK.read_text(encoding="utf-8")
 
-    assert "scp deploy/compose.yaml deploy/Caddyfile deploy/deploy.sh azureuser@<host>:~/" in text
+    assert (
+        "scp -i ~/.ssh/<admin key> deploy/compose.yaml deploy/Caddyfile deploy/deploy.sh "
+        "azureuser@<host>:~/"
+    ) in text
     assert re.search(r"copy the new versions to the VM by hand", text)
     assert "sha256sum deploy/compose.yaml deploy/Caddyfile deploy/deploy.sh" in text
     assert "sha256sum compose.yaml Caddyfile deploy.sh" in text

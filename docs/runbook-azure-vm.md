@@ -11,6 +11,7 @@ How to build, deploy to, repair and measure the production host. The decision an
   - **as azureuser:** the Azure admin user, which has `sudo`. Package installs, swap, `sshd`, updates and reboots.
   - **as deploy:** the non-root user that owns `/opt/supportops` and `/etc/supportops/app.env`. Compose reads `env_file` on the client side, so every `docker compose` command, deploy and rollback runs as `deploy`. From an `azureuser` login that is `sudo -u deploy …`.
 - `<host>` is the VM's static public IP or DNS name, `<domain>` the site domain, `<owner>` the GitHub owner in lower case.
+- `~/.ssh/<admin key>` is the private key Azure gave you for `azureuser`. It doesn't have a default name (`id_ed25519`, `id_rsa`), so ssh doesn't try it by itself: every laptop `ssh` or `scp` as `azureuser` passes it with `-i`. Log in with `ssh -i ~/.ssh/<admin key> azureuser@<host>`.
 
 The short form used below for "run Compose as deploy in the deploy directory":
 
@@ -76,7 +77,7 @@ sudo adduser --disabled-password --gecos "" deploy
 sudo usermod -aG docker deploy
 ```
 
-`deploy` has no password and no `sudo`. **The `docker` group is root-equivalent:** anyone who can talk to the Docker socket can start a container that mounts `/` and edit any file on the host. That is why the CI key for this user is locked to one script (step 9) and why nothing else logs in as `deploy`.
+`deploy` has no password and no `sudo`. **The `docker` group is root-equivalent:** anyone who can talk to the Docker socket can start a container that mounts `/` and edit any file on the host. That is why the CI key for this user is locked to one script (step 7) and why nothing else logs in as `deploy`.
 
 ### 4. Host hardening: swap, updates, SSH
 
@@ -104,7 +105,7 @@ sudo reboot                                     # only if it is; both containers
 
 After a reboot, both services come back on their own (`restart: unless-stopped`). Check the public `/health` from the laptop (Part 2, "Manual checks", AC11).
 
-**Password SSH login off.** First confirm that your own key login works. sshd uses the first value it reads, and the files in `sshd_config.d/` are read in name order, so a `00-` file wins over the cloud image's settings:
+**Password SSH login off.** First confirm that your own key login works. Run this in an SSH session you **keep open**: if the change locks you out, that session is your way back. sshd uses the first value it reads, and the files in `sshd_config.d/` are read in name order, so a `00-` file wins over the cloud image's settings:
 
 ```bash
 # as azureuser
@@ -113,6 +114,8 @@ printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' \
 sudo sshd -t && sudo systemctl reload ssh
 sudo sshd -T | grep -i passwordauthentication   # prints: passwordauthentication no
 ```
+
+Before you close that session, open a **second** terminal on the laptop and log in again with `ssh -i ~/.ssh/<admin key> azureuser@<host>`. Only when the new login works, close the first session. If it fails, fix or remove `/etc/ssh/sshd_config.d/00-supportops.conf` from the open session and reload again.
 
 ### 5. Directories and the two env files
 
@@ -133,7 +136,7 @@ Copy the two examples from the laptop, then install them with the right owner an
 
 ```bash
 # laptop
-scp deploy/app.env.example deploy/compose.env.example azureuser@<host>:~/
+scp -i ~/.ssh/<admin key> deploy/app.env.example deploy/compose.env.example azureuser@<host>:~/
 ```
 
 ```bash
@@ -149,7 +152,7 @@ sudo stat -c '%a %U' /etc/supportops/app.env      # prints: 600 deploy
 Rules for `app.env`:
 
 - **Every value single-quoted** (`KEY='value'`). Compose expands `$` in unquoted and double-quoted values, which would silently change a secret ([Compose `env_file` format](https://docs.docker.com/reference/compose-file/services/#env_file-format)).
-- `APP_DATABASE_URL` is the `supportops_app` role on Neon `prod` (Part 2). **Never** `DATABASE_URL` (the owner), any `TEST_*DATABASE_URL` or `SEED_ADMIN_PASSWORD`: `deploy.sh` refuses the file, and deploys nothing, if it holds one of them, misses a required key, or still contains `REPLACE_ME`.
+- `APP_DATABASE_URL` is the `supportops_app` role on Neon `prod`, as `postgresql+psycopg://…` on the direct host (Part 2, "The URL format"). **Never** `DATABASE_URL` (the owner), any `TEST_*DATABASE_URL` or `SEED_ADMIN_PASSWORD`: `deploy.sh` refuses the file, and deploys nothing, if it holds one of them, misses a required key, or still contains `REPLACE_ME`.
 - `JWT_SECRET` and `IP_HASH_SECRET`: new values used nowhere else, at least 32 bytes each: `python3 -c "import secrets; print(secrets.token_urlsafe(32))"`.
 - Leave `APP_SHA=` empty in `.env`; `deploy.sh` writes it.
 
@@ -159,7 +162,7 @@ Rules for `app.env`:
 
 ```bash
 # laptop, from the repo root, on the branch whose files you want live
-scp deploy/compose.yaml deploy/Caddyfile deploy/deploy.sh azureuser@<host>:~/
+scp -i ~/.ssh/<admin key> deploy/compose.yaml deploy/Caddyfile deploy/deploy.sh azureuser@<host>:~/
 ```
 
 ```bash
@@ -198,7 +201,7 @@ Generate a key used for nothing else, on the laptop:
 ```bash
 # laptop
 ssh-keygen -t ed25519 -N '' -C supportops-ci -f ~/.ssh/supportops_ci
-scp ~/.ssh/supportops_ci.pub azureuser@<host>:~/
+scp -i ~/.ssh/<admin key> ~/.ssh/supportops_ci.pub azureuser@<host>:~/
 ```
 
 Install it for `deploy` with `restrict` (no PTY, no forwarding, no `~/.ssh/rc`) and a **forced command** ([sshd(8): AUTHORIZED_KEYS FILE FORMAT](https://man.openbsd.org/sshd#AUTHORIZED_KEYS_FILE_FORMAT)). Whatever command the client sends, sshd runs `deploy.sh`, which reads the client's command from `SSH_ORIGINAL_COMMAND` and accepts only a 40-character lowercase hex SHA:
@@ -224,12 +227,12 @@ ssh -i ~/.ssh/supportops_ci -o IdentitiesOnly=yes deploy@<host>; echo "exit=$?"
 
 ### 8. Pinning the host key
 
-CI connects with `StrictHostKeyChecking=yes` against one pinned line, never `ssh-keyscan` at deploy time. Take the line once from the laptop, **using the same name or IP that `DEPLOY_HOST` will hold**, and don't trust it until its fingerprint matches the one the VM reports about itself:
+CI connects with `StrictHostKeyChecking=yes` against one pinned line, never `ssh-keyscan` at deploy time. Take the line once from the laptop, **using the same name or IP that `DEPLOY_HOST` will hold**, and don't trust it until its fingerprint matches the one the VM reports about itself. It goes in `~/.ssh/known_hosts.supportops`, outside the repo (so it can't be committed by mistake), and stays there: step 12 uses it to run the deploy the way CI does. It is a public host key, not a secret.
 
 ```bash
 # laptop
-ssh-keyscan -t ed25519 <host> > known_hosts.supportops
-ssh-keygen -lf known_hosts.supportops
+ssh-keyscan -t ed25519 <host> > ~/.ssh/known_hosts.supportops
+ssh-keygen -lf ~/.ssh/known_hosts.supportops
 ```
 
 ```bash
@@ -246,7 +249,7 @@ Five settings; the deploy job warns with their names and skips when any is missi
 | Name | Kind | Value |
 | --- | --- | --- |
 | `DEPLOY_SSH_KEY` | secret | the private key `~/.ssh/supportops_ci` |
-| `DEPLOY_KNOWN_HOSTS` | secret | the line in `known_hosts.supportops` |
+| `DEPLOY_KNOWN_HOSTS` | secret | the line in `~/.ssh/known_hosts.supportops` |
 | `DEPLOY_HOST` | secret | `<host>` (a secret, so Actions masks it in every log line) |
 | `DEPLOY_USER` | variable | `deploy` |
 | `PUBLIC_BASE_URL` | variable | `https://<domain>` |
@@ -254,12 +257,13 @@ Five settings; the deploy job warns with their names and skips when any is missi
 ```bash
 # laptop, with the GitHub CLI logged in, from the repo
 gh secret set DEPLOY_SSH_KEY < ~/.ssh/supportops_ci
-gh secret set DEPLOY_KNOWN_HOSTS < known_hosts.supportops
+gh secret set DEPLOY_KNOWN_HOSTS < ~/.ssh/known_hosts.supportops
 gh secret set DEPLOY_HOST                       # prompts; paste <host>
 gh variable set DEPLOY_USER --body deploy
 gh variable set PUBLIC_BASE_URL --body "https://<domain>"
-rm known_hosts.supportops
 ```
+
+Keep `~/.ssh/known_hosts.supportops`: step 12 needs it.
 
 ### 10. Make the GHCR package public (once)
 
@@ -291,6 +295,26 @@ Before the branch that added this runbook merges, prove the host end to end with
 5. Then run the checks in Part 2 ("Manual checks"), AC12 last.
 
 The first CI deploy then has a previous SHA to roll back to.
+
+### 12. Test the forced command the way CI runs it (before merge)
+
+With the five settings from step 9 in place, run the deploy from the laptop exactly as the CI job does: the CI key, the pinned host key, strict checking, and only the SHA as the command. This proves the forced command and `DEPLOY_KNOWN_HOSTS` before the first real CI deploy.
+
+```bash
+# laptop
+ssh -T -i ~/.ssh/supportops_ci -o IdentitiesOnly=yes -o BatchMode=yes \
+  -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts.supportops" \
+  deploy@<host> 12acc36e7fbd5b4cba91d98cc074ff46927b2f00; echo "exit=$?"
+```
+
+It must print `exit=0`. A redeploy of the current SHA is safe. Then check the recorded SHA:
+
+```bash
+# as azureuser
+sudo -u deploy cat /opt/supportops/state/current   # 12acc36e7fbd5b4cba91d98cc074ff46927b2f00
+```
+
+`Host key verification failed` means the line in `~/.ssh/known_hosts.supportops` was taken under another name or IP than `<host>`: redo step 8 with the value `DEPLOY_HOST` holds.
 
 ### Never `docker compose down -v`
 
@@ -332,7 +356,17 @@ Then rerun the CI deploy job (Actions → the run → "Re-run jobs"), or deploy 
 
 Done once, on Neon's `prod` branch. The owner URL stays on the laptop, in one shell, and never reaches the VM or CI.
 
-1. **Create the app role** on the `prod` branch, in Neon's SQL editor, with its own password. It must exist before the migration, which checks that it can't bypass RLS.
+**The URL format.** Neon's connection string starts with `postgresql://`. The app and Alembic use SQLAlchemy with psycopg 3, so both URLs (the owner URL typed below and `APP_DATABASE_URL` on the VM) must start with `postgresql+psycopg://` instead. Also:
+
+- Use the **direct** host, the one without `-pooler` in its name. Neon's pooled endpoint runs PgBouncer in transaction mode, which doesn't keep session state such as prepared statements; the app and Alembic expect a direct session.
+- Keep Neon's **real database name** (the path after the host, for example `neondb`) and `?sslmode=require`.
+- The role's password goes into the URL as is, so make it **URL-safe** (letters and digits only). A password with `@`, `:`, `/`, `?` or `#` breaks the URL.
+
+```text
+postgresql+psycopg://supportops_app:<url-safe password>@ep-<name>.<region>.aws.neon.tech/<neon database name>?sslmode=require
+```
+
+1. **Create the app role** on the `prod` branch, in Neon's SQL editor, with its own URL-safe password: `python3 -c "import secrets; print(secrets.token_hex(32))"` prints 64 hex characters. The role must exist before the migration, which checks that it can't bypass RLS.
    ```sql
    CREATE ROLE supportops_app LOGIN PASSWORD '<long random password>'
      NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
@@ -341,6 +375,7 @@ Done once, on Neon's `prod` branch. The owner URL stays on the laptop, in one sh
    ```bash
    # laptop, Git Bash, repo root
    export APP_ENV=production CORS_ORIGINS='[]'
+   # postgresql+psycopg://, direct host, real database name, sslmode=require (see "The URL format")
    read -rs -p "Owner URL of prod: " DATABASE_URL && export DATABASE_URL
    read -rs -p "Upload admin password (20+ characters): " SEED_ADMIN_PASSWORD && export SEED_ADMIN_PASSWORD
 
@@ -349,13 +384,13 @@ Done once, on Neon's `prod` branch. The owner URL stays on the laptop, in one sh
    exit   # close this shell: it holds the owner URL
    ```
    Both commands load the same settings as the API. With `APP_ENV=production` they therefore also need `JWT_SECRET` and `IP_HASH_SECRET` (at least 32 bytes each), from `.env` or the environment, although they don't use them. The seeded documents are only queued here: the worker inside the API indexes them once it starts.
-3. **Configure the VM:** `APP_DATABASE_URL` in `/etc/supportops/app.env` is the `supportops_app` URL of `prod` (Part 1, step 5). Never the owner URL: `deploy.sh` refuses it.
+3. **Configure the VM:** `APP_DATABASE_URL` in `/etc/supportops/app.env` is the `supportops_app` URL of `prod` in the format above, single-quoted (Part 1, step 5). Never the owner URL: `deploy.sh` refuses it.
 4. **Check** after a deploy:
    - `https://<domain>/health` says `"db":"ok"` (AC11's `curl` below, or `curl -sS https://<domain>/health`).
-   - On the VM, the secrets file has no owner URL. The only match must be `APP_DATABASE_URL`:
+   - On the VM, the secrets file has no owner URL. This prints key names only, never the URL or its password; the only line must be `APP_DATABASE_URL=`:
      ```bash
      # as azureuser
-     sudo grep -n 'DATABASE_URL=' /etc/supportops/app.env
+     sudo grep -o '^[A-Z_]*DATABASE_URL=' /etc/supportops/app.env
      ```
    - Once the image serves the SPA (any deploy after spec 05 merged): "Try as customer" at `https://<domain>/app/` shows the sample orders, and the admin document list shows every seeded document as `indexed`. The in-process worker polls once as soon as the API starts and goes straight on while jobs remain, so queued seed documents are indexed within minutes of the first start; after that it sleeps `WORKER_POLL_SECONDS` (600 s) unless an upload wakes it.
 

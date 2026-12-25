@@ -276,7 +276,7 @@ Each criterion is tagged **[before merge]** (checked on this branch: CI, tests, 
   - `sshd -T | grep -i passwordauthentication` prints `no`
   - after a reboot, `curl https://<domain>/health` returns 200 with no manual step
 - [ ] **AC23** (R24)
-  - [before merge] After the runbook's database steps and the R31 rehearsal, `https://<domain>/health` reports `"db":"ok"`, and `grep -n 'DATABASE_URL=' <VM secrets file>` matches only `APP_DATABASE_URL`.
+  - [before merge] After the runbook's database steps and the R31 rehearsal, `https://<domain>/health` reports `"db":"ok"`, and `sudo grep -o '^[A-Z_]*DATABASE_URL=' <VM secrets file>` prints only `APP_DATABASE_URL=` (key names only, so the check never prints the password).
   - [after merge] "Try as customer" shows the sample orders, and the admin document list shows every seeded document as `indexed`.
 - [ ] **AC24** [after merge] (R25) Running the runbook's rollback command with the previous SHA leaves `app` on that SHA, healthy through `https://<domain>/health`. Rolling forward again with the current SHA also succeeds.
 - [ ] **AC29** [before merge] (R23) The runbook gives the `scp` command for the Compose file, Caddyfile and deploy script, the "copy by hand when they change" rule, and the `sha256sum` comparison. On the VM, that comparison shows the copies match this branch.
