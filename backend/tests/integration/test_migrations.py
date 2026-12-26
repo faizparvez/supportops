@@ -2,7 +2,8 @@
 
 M1 AC1, spec 03 AC1 (the ingestion tables and the pgvector extension) and spec 04 AC1 (the
 conversation, message, LLM-call and rate-counter tables). Spec 06 adds 0005 (tickets and
-tool_calls, AC31) and the rows that must survive its downgrade (AC9).
+tool_calls, AC31) and the rows that must survive its downgrade (AC9). 0006 adds refunds and
+approvals (AC31).
 """
 
 from datetime import UTC, datetime
@@ -22,6 +23,7 @@ M1_TABLES = {"tenants", "users", "orders", "order_items"}
 M2_TABLES = {"documents", "chunks", "jobs"}
 M3_TABLES = {"conversations", "messages", "llm_calls", "rate_counters"}
 M4_TABLES = {"tickets", "tool_calls"}
+M5_TABLES = {"refunds", "approvals"}
 
 
 def public_tables(database_url: SecretStr) -> set[str]:
@@ -41,8 +43,14 @@ def has_vector_extension(database_url: SecretStr) -> bool:
 # AC1, AC31 (a sync test on purpose: Alembic's env.py calls asyncio.run(), which can't nest)
 def test_upgrade_downgrade_upgrade(database_url: SecretStr, alembic_config: Config) -> None:
     command.upgrade(alembic_config, "head")
-    everything = M1_TABLES | M2_TABLES | M3_TABLES | M4_TABLES | {"alembic_version"}
+    everything = M1_TABLES | M2_TABLES | M3_TABLES | M4_TABLES | M5_TABLES | {"alembic_version"}
     assert public_tables(database_url) == everything
+
+    command.downgrade(alembic_config, "-1")
+    # AC31: 0006 creates only refunds and approvals, and its downgrade removes only them.
+    assert public_tables(database_url) == (
+        M1_TABLES | M2_TABLES | M3_TABLES | M4_TABLES | {"alembic_version"}
+    )
 
     command.downgrade(alembic_config, "-1")
     # AC31: 0005 creates only tickets and tool_calls, and its downgrade removes only them.

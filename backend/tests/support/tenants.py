@@ -28,12 +28,15 @@ TENANT_TABLES = (
     "llm_calls",
     "tickets",
     "tool_calls",
+    "refunds",
+    "approvals",
 )
 # TRUNCATE ignores RLS and must name every table that references tenants, plus rate_counters
 # (no tenant), so every test starts with empty limits.
 ALL_TABLES = (
     "tenants, users, orders, order_items, documents, chunks, jobs,"
-    " conversations, messages, llm_calls, tickets, tool_calls, rate_counters"
+    " conversations, messages, llm_calls, tickets, tool_calls, refunds, approvals,"
+    " rate_counters"
 )
 SHARED_EMAIL = "sam@customer.example"
 SHARED_IP_HASH = "f" * 64
@@ -80,13 +83,16 @@ class SeededDocument:
 
 @dataclass(frozen=True)
 class SeededConversation:
-    """The tenant's first customer's conversation, with a message, LLM call, ticket, tool call."""
+    """The tenant's first customer's conversation, with a message, LLM call, ticket, tool call,
+    and a `requested` refund of their first order with its `pending` approval."""
 
     id: UUID
     message_id: UUID
     llm_call_id: UUID
     ticket_id: UUID
     tool_call_id: UUID
+    refund_id: UUID
+    approval_id: UUID
 
 
 @dataclass(frozen=True)
@@ -131,6 +137,8 @@ class SeededTenant:
             "llm_calls": {self.conversation.llm_call_id},
             "tickets": {self.conversation.ticket_id},
             "tool_calls": {self.conversation.tool_call_id},
+            "refunds": {self.conversation.refund_id},
+            "approvals": {self.conversation.approval_id},
         }[table]
 
 
@@ -250,7 +258,13 @@ def _insert_tenant(
         conn, job_id=document.job_id, tenant_id=tenant_id, document_id=document.id, status="done"
     )
     conversation = SeededConversation(
-        id=uuid4(), message_id=uuid4(), llm_call_id=uuid4(), ticket_id=uuid4(), tool_call_id=uuid4()
+        id=uuid4(),
+        message_id=uuid4(),
+        llm_call_id=uuid4(),
+        ticket_id=uuid4(),
+        tool_call_id=uuid4(),
+        refund_id=uuid4(),
+        approval_id=uuid4(),
     )
     insert_conversation(
         conn, conversation_id=conversation.id, tenant_id=tenant_id, customer_id=customers[0].id
@@ -279,6 +293,21 @@ def _insert_tenant(
         tool_call_id=conversation.tool_call_id,
         tenant_id=tenant_id,
         conversation_id=conversation.id,
+    )
+    insert_refund(
+        conn,
+        refund_id=conversation.refund_id,
+        tenant_id=tenant_id,
+        conversation_id=conversation.id,
+        order_id=customers[0].orders[0].id,
+        customer_id=customers[0].id,
+    )
+    insert_approval(
+        conn,
+        approval_id=conversation.approval_id,
+        tenant_id=tenant_id,
+        conversation_id=conversation.id,
+        refund_id=conversation.refund_id,
     )
     return SeededTenant(
         id=tenant_id,
@@ -497,6 +526,41 @@ def insert_tool_call(
         "INSERT INTO tool_calls (id, tenant_id, conversation_id, tool_name, args, result_summary,"
         " status, latency_ms) VALUES (%s, %s, %s, %s, %s::jsonb, 'found VO-10001', 'ok', 12)",
         (tool_call_id, tenant_id, conversation_id, tool_name, '{"order_number": "VO-10001"}'),
+    )
+
+
+def insert_refund(
+    conn: psycopg.Connection,
+    *,
+    refund_id: UUID,
+    tenant_id: UUID,
+    conversation_id: UUID,
+    order_id: UUID,
+    customer_id: UUID,
+    status: str = "requested",
+) -> None:
+    """Insert one mock refund of $50.00; separate IDs let a test mix tenants on purpose."""
+    conn.execute(
+        "INSERT INTO refunds (id, tenant_id, conversation_id, order_id, customer_id,"
+        " amount_cents, currency, reason, status) VALUES (%s, %s, %s, %s, %s, 5000, 'USD',"
+        " 'Wrong size', %s)",
+        (refund_id, tenant_id, conversation_id, order_id, customer_id, status),
+    )
+
+
+def insert_approval(
+    conn: psycopg.Connection,
+    *,
+    approval_id: UUID,
+    tenant_id: UUID,
+    conversation_id: UUID,
+    refund_id: UUID,
+) -> None:
+    """Insert one `pending` approval of the active conversation; separate IDs mix tenants."""
+    conn.execute(
+        "INSERT INTO approvals (id, tenant_id, conversation_id, refund_id, status,"
+        " policy_result, prior_status) VALUES (%s, %s, %s, %s, 'pending', %s::jsonb, 'active')",
+        (approval_id, tenant_id, conversation_id, refund_id, '{"eligible": true}'),
     )
 
 

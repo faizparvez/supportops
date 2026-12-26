@@ -1,6 +1,5 @@
 """SQLAlchemy models: M1's four tables (spec 02), M2's ingestion tables (spec 03) and M3's
-conversations, messages, LLM calls and rate counters (spec 04), and tickets and tool calls
-(spec 06).
+conversations, messages, LLM calls and rate counters (spec 04), plus tickets, tool calls, refunds and approvals (spec 06).
 
 The migration is the source of truth for RLS and grants, which models can't express.
 """
@@ -492,4 +491,113 @@ class ToolCall(Base):
     result_summary: Mapped[str]
     status: Mapped[str]
     latency_ms: Mapped[int]
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class Refund(Base):
+    """A mock refund of one order. `executed` is written only by refunds/service.py (R25)."""
+
+    __tablename__ = "refunds"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "order_id"],
+            ["orders.tenant_id", "orders.id"],
+            name="fk_refunds_order",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "conversation_id"],
+            ["conversations.tenant_id", "conversations.id"],
+            name="fk_refunds_conversation",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "customer_id"],
+            ["users.tenant_id", "users.id"],
+            name="fk_refunds_customer",
+            ondelete="CASCADE",
+        ),
+        CheckConstraint("amount_cents > 0", name="amount_positive"),
+        CheckConstraint("char_length(reason) <= 500", name="reason_length"),
+        CheckConstraint(
+            "status IN ('requested', 'approved', 'rejected', 'executed')", name="status"
+        ),
+        CheckConstraint("mock", name="mock"),
+        CheckConstraint("executed_at IS NULL OR status = 'executed'", name="executed_at"),
+        UniqueConstraint("tenant_id", "id", name="uq_refunds_tenant_id_id"),
+        # At most one live refund per order, in any conversation (R19).
+        Index(
+            "uq_refunds_one_open",
+            "tenant_id",
+            "order_id",
+            unique=True,
+            postgresql_where=text("status IN ('requested', 'approved', 'executed')"),
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    tenant_id: Mapped[UUID] = mapped_column(ForeignKey("tenants.id", name="fk_refunds_tenant"))
+    conversation_id: Mapped[UUID]
+    order_id: Mapped[UUID]
+    customer_id: Mapped[UUID]
+    amount_cents: Mapped[int]
+    currency: Mapped[str]
+    reason: Mapped[str]
+    status: Mapped[str]
+    mock: Mapped[bool] = mapped_column(server_default=text("true"), default=True)
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    executed_at: Mapped[datetime | None]
+
+
+class Approval(Base):
+    """The human decision on one refund, and whether its outcome reached the customer."""
+
+    __tablename__ = "approvals"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "refund_id"],
+            ["refunds.tenant_id", "refunds.id"],
+            name="fk_approvals_refund",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "conversation_id"],
+            ["conversations.tenant_id", "conversations.id"],
+            name="fk_approvals_conversation",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "decided_by"],
+            ["users.tenant_id", "users.id"],
+            name="fk_approvals_decided_by",
+        ),
+        CheckConstraint("status IN ('pending', 'approved', 'rejected')", name="status"),
+        CheckConstraint("prior_status IN ('active', 'escalated')", name="prior_status"),
+        CheckConstraint("char_length(decision_reason) <= 500", name="decision_reason_length"),
+        CheckConstraint(
+            "(status = 'pending') = (decided_by IS NULL AND decided_at IS NULL)",
+            name="decided_together",
+        ),
+        CheckConstraint(
+            "(completed_at IS NULL) = (outcome_message_id IS NULL)",
+            name="outcome_with_completion",
+        ),
+        CheckConstraint("completed_at IS NULL OR status <> 'pending'", name="completed_is_decided"),
+        UniqueConstraint("refund_id", name="uq_approvals_refund_id"),
+        Index("ix_approvals_tenant_completed_created", "tenant_id", "completed_at", "created_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    tenant_id: Mapped[UUID] = mapped_column(ForeignKey("tenants.id", name="fk_approvals_tenant"))
+    conversation_id: Mapped[UUID]
+    refund_id: Mapped[UUID]
+    status: Mapped[str] = mapped_column(server_default=text("'pending'"), default="pending")
+    policy_result: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    prior_status: Mapped[str]
+    decided_by: Mapped[UUID | None]
+    decided_at: Mapped[datetime | None]
+    decision_reason: Mapped[str | None]
+    completed_at: Mapped[datetime | None]
+    outcome_message_id: Mapped[UUID | None]
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
