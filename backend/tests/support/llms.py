@@ -128,6 +128,64 @@ class ScriptedRunnable(Runnable[Any, Any]):
         return self.result
 
 
+class ScriptedSteps(Runnable[Any, Any]):
+    """A non-streaming slot that gives a different result on each call (the graph's chains).
+
+    Each step is a ready result, an exception to raise, or `HANG` to wait forever (after
+    setting `started`, so a test can cancel mid-call). With `repeat_last` the last step repeats
+    for ever, which is how a test models an agent that keeps asking for tools. `seen` keeps
+    every input, so a test can read the prompts.
+    """
+
+    HANG = object()
+
+    def __init__(
+        self,
+        *steps: Any,
+        repeat_last: bool = False,
+        started: asyncio.Event | None = None,
+    ) -> None:
+        self.steps, self.repeat_last, self.started = list(steps), repeat_last, started
+        self.calls = 0
+        self.seen: list[Any] = []
+
+    def invoke(self, input: Any, config: RunnableConfig | None = None, **kwargs: Any) -> Any:
+        raise NotImplementedError("async only")
+
+    async def ainvoke(self, input: Any, config: RunnableConfig | None = None, **kwargs: Any) -> Any:
+        self.seen.append(input)
+        index = self.calls if self.calls < len(self.steps) else len(self.steps) - 1
+        if self.calls >= len(self.steps) and not self.repeat_last:
+            raise AssertionError("the script ran out of steps")
+        self.calls += 1
+        step = self.steps[index]
+        if self.started is not None:
+            self.started.set()
+        if step is self.HANG:
+            await asyncio.sleep(3600)
+        if isinstance(step, Exception):
+            raise step
+        return step
+
+
+def intent_steps(*intents: str, repeat_last: bool = False) -> ScriptedSteps:
+    """A scripted classifier: one structured result per call, an intent name or an Exception."""
+    from supportops.graph.nodes.classify import IntentResult
+
+    steps = [
+        item if isinstance(item, Exception) else structured_result(IntentResult(intent=item))
+        for item in intents
+    ]
+    return ScriptedSteps(*steps, repeat_last=repeat_last)
+
+
+def tool_call_message(name: str, args: dict[str, Any], call_id: str = "call-1") -> Any:
+    """What an agent model returns when it wants a tool to run."""
+    from langchain_core.messages import AIMessage
+
+    return AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": call_id}])
+
+
 def structured_result(
     parsed: Any, *, finish_reason: str = "stop", tokens: tuple[int, int] = (100, 20)
 ) -> dict[str, Any]:

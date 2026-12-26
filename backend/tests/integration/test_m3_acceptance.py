@@ -59,7 +59,7 @@ pytestmark = pytest.mark.integration
 QUESTION = "How long do I have to return an item?"
 ANSWER = "Returns are accepted within 30 days [1]."
 NOT_FOUND = {"detail": "Not found"}
-NOT_ACTIVE = {"detail": "Conversation is not active"}
+REFUSED = {"awaiting_approval": "awaiting_approval", "closed": "conversation_closed"}
 TOO_MANY_MESSAGES = {"detail": "Too many messages"}
 BUDGET = {"detail": "budget_exhausted"}
 TOO_MANY_SIGN_INS = {"detail": "Too many sign-in attempts"}
@@ -193,8 +193,8 @@ async def test_an_unknown_conversation_gets_the_same_404_as_someone_elses(
     assert chat_ip_rows(owner_conn) == 0, "a 404 writes nothing, not even a counter"
 
 
-# R39 (status `active` is required; the other statuses come with M4/M5 but must already refuse)
-@pytest.mark.parametrize("status", ["awaiting_approval", "escalated", "closed"])
+# R39, spec 06 R10 (`awaiting_approval` and `closed` refuse; `escalated` keeps chatting)
+@pytest.mark.parametrize("status", ["awaiting_approval", "closed"])
 async def test_a_conversation_that_is_not_active_is_409_and_writes_nothing(
     status: str, app_database_url: SecretStr, owner_conn: psycopg.Connection, world: TwoTenants
 ) -> None:
@@ -209,7 +209,7 @@ async def test_a_conversation_that_is_not_active_is_409_and_writes_nothing(
     ):
         response = await send(client, conversation)
 
-    assert (response.status_code, response.json()) == (409, NOT_ACTIVE)
+    assert (response.status_code, response.json()) == (409, {"detail": REFUSED[status]})
     assert messages_of(owner_conn, a.id, conversation) == before
     assert model.calls == 0
     assert chat_ip_rows(owner_conn) == 0
@@ -384,7 +384,9 @@ async def test_a_failure_after_the_first_token_ends_with_one_fixed_error(
     saved = messages_of(owner_conn, world.a.id, conversation)
     assert [(m["role"], m["content"]) for m in saved] == [("user", QUESTION)]
     rows = [
-        r for r in llm_call_rows(owner_conn, world.a.id) if r["conversation_id"] == conversation
+        r
+        for r in llm_call_rows(owner_conn, world.a.id)
+        if r["conversation_id"] == conversation and r["role"] == "answer"  # not the classifier's
     ]
     assert [r["status"] for r in rows] == ["error"]
 

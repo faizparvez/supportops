@@ -436,6 +436,8 @@ venv/Scripts/python -m alembic -c backend/alembic.ini upgrade head
 exit   # close this shell: it holds the owner URL
 ```
 
+**Spec 06 migrations.** Phase B adds `0005` (the `tickets` and `tool_calls` tables, and wider `llm_calls.role` and `rate_counters.scope` checks). It only adds tables and widens CHECKs, so the old image keeps working while `prod` is ahead of it. Phase C adds `0006` (`refunds`, `approvals`), the same way.
+
 **Head check before merging.** In a new shell, the same way, `prod`'s current revision must equal the branch's head:
 
 ```bash

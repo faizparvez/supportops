@@ -22,6 +22,7 @@ from supportops.ratelimit.counters import (
     window_start,
 )
 
+MINUTE = timedelta(minutes=1)
 HOUR = timedelta(hours=1)
 DAY = timedelta(days=1)
 
@@ -55,6 +56,28 @@ async def count_chat_message(
             )
             if not counted:
                 raise LimitReached(seconds_until(window + length, now))
+
+
+async def count_conversation_poll(
+    engine: AsyncEngine, settings: Settings, *, ip_hash: str, now: datetime
+) -> None:
+    """Count one history read from this client, or raise LimitReached (R34).
+
+    Its own counter, not the chat's: the page polls while a refund waits for review, and those
+    reads must neither drain a visitor's message allowance nor go unlimited. They cost no model
+    call, so the limit is a per-minute guard against a runaway client, not a budget.
+    """
+    window = window_start(now, MINUTE)
+    async with transaction(engine) as session:
+        counted = await try_increment(
+            session,
+            scope="conversation_poll_ip_minute",
+            key=ip_hash,
+            window=window,
+            max_count=settings.conversation_polls_per_ip_per_minute,
+        )
+        if not counted:
+            raise LimitReached(seconds_until(window + MINUTE, now))
 
 
 def account_key(slug: str, email: str, secret: str) -> str:

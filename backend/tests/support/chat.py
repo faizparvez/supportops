@@ -10,10 +10,12 @@ from uuid import UUID, uuid4
 
 import psycopg
 from langchain_core.language_models import BaseChatModel
+from langchain_core.runnables import Runnable
 from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from support.embedders import FakeEmbedder, fake_vector
+from support.llms import intent_steps
 from support.rerankers import FakeReranker
 from support.settings import make_settings
 from support.tenants import FIXTURE_MODEL, SeededUser, TwoTenants, set_tenant
@@ -52,6 +54,11 @@ def chat_pool(n: int = 1, *, tokens: int = 100_000, requests: int = 100) -> Pool
     return Pool(
         provider="groq", model=f"chat-model-{n}", daily_token_cap=tokens, daily_request_cap=requests
     )
+
+
+def chat_classifier_pool(*, tokens: int = 100_000, requests: int = 100) -> Pool:
+    """The classifier's own fake pool, so it never counts against the answer pools."""
+    return Pool("groq", "chat-classifier", tokens, requests)
 
 
 class SpyEmbedder(FakeEmbedder):
@@ -116,8 +123,16 @@ def chat_services(
     pools: Sequence[Pool] | None = None,
     embedder: FakeEmbedder | None = None,
     reranker: FakeReranker | None = None,
+    classifier: Runnable[Any, Any] | None = None,
+    classifier_pool: Pool | None = None,
+    agent: Runnable[Any, Any] | None = None,
 ) -> ChatServices:
-    """ChatServices over fakes: the given models behind real BudgetedModel wrappers."""
+    """ChatServices over fakes: the given models behind real BudgetedModel wrappers.
+
+    The classifier defaults to a fake that says `question` on its own pool (`chat-classifier`),
+    so tests written before the graph still reach `rag_answer`, and the answer pools keep
+    counting only answers. The agent chain exists only when a test gives one.
+    """
     chain_pools = (
         list(pools) if pools is not None else [chat_pool(n) for n in range(1, len(models) + 1)]
     )
@@ -127,10 +142,19 @@ def chat_services(
         embedder_factory=lambda: embedder or FakeEmbedder(),
         reranker_factory=lambda: reranker or FakeReranker(),
     )
+    classifier_slot = classifier or intent_steps("question", repeat_last=True)
+    classifier_chain = build_chain([(classifier_pool or chat_classifier_pool(), classifier_slot)])
+    agent_chain = (
+        build_chain([(Pool("groq", "chat-agent", 100_000, 100), agent)])
+        if agent is not None
+        else None
+    )
     return ChatServices(
         models=cache,
         answer_chain=lambda: build_chain(slots),
         pools=lambda: list(chain_pools),
+        classifier_chain=lambda: classifier_chain,
+        agent_chain=(lambda: agent_chain) if agent_chain is not None else None,
     )
 
 

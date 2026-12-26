@@ -33,4 +33,18 @@ describe('MessageBubble', () => {
       screen.getByText('Standard delivery takes 3 to 5 days[1], sometimes longer[2].'),
     ).toBeInTheDocument()
   })
+
+  it('shows **bold** in an answer as strong text and markup as literal characters', () => {
+    const { container } = render(
+      <MessageBubble
+        turn={turnWith('Order **VO-10023** is <b>delivered</b>.')}
+        onTalkToPerson={() => {}}
+        onRetry={() => {}}
+      />,
+    )
+
+    expect(container.querySelector('strong')?.textContent).toBe('VO-10023')
+    expect(container.querySelector('b')).toBeNull()
+    expect(container.textContent).toContain('<b>delivered</b>')
+  })
 })

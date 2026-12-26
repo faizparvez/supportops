@@ -126,6 +126,9 @@ venv/Scripts/python -m eval.run --suite llm --model openai/gpt-oss-120b --allow-
 
 # Live check of every configured answer model (local only, never in CI): one tiny call each.
 venv/Scripts/python scripts/smoke_llm_chain.py
+# The structured-output check (classifier and refund-details prompts, one real call each on the
+# smallest Groq model). Local only: it refuses when CI is set and exits 2 without GROQ_API_KEY.
+venv/Scripts/python scripts/smoke_llm_chain.py --structured
 ```
 
 - Tests read `TEST_DATABASE_URL` and `TEST_APP_DATABASE_URL` (Neon `test` branch), never the dev URLs: `backend/tests/conftest.py` swaps them in, because integration tests migrate down and up.

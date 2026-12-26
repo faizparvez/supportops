@@ -406,3 +406,39 @@ async def test_invoke_with_every_pool_full_is_budget_exhausted(
     assert [slot.calls for slot in slots] == [0, 0]
     [row] = new_rows(owner_conn, two_tenants)
     assert row["status"] == "refused"
+
+
+# AC9 (a classifier call reserves its own small cap, not the answer's)
+async def test_a_classifier_call_reserves_its_prompt_plus_the_classifier_cap(
+    app_engine: AsyncEngine, owner_conn: psycopg.Connection, two_tenants: TwoTenants
+) -> None:
+    from support.settings import make_settings
+    from supportops.chat.prompt import estimate_tokens
+    from supportops.llm.factory import ROLE_MAX_OUTPUT, estimate_call_tokens
+
+    settings = make_settings()
+    prompt = [HumanMessage("x" * 300)]
+    expected = estimate_tokens("x" * 300) + ROLE_MAX_OUTPUT["classifier"]
+
+    assert estimate_call_tokens(prompt, "classifier", settings) == expected
+    assert expected < estimate_call_tokens(prompt, "answer", settings)
+
+    pools = chain_pools()
+    tracker = LlmCallTracker(
+        app_engine,
+        tenant_id=two_tenants.a.id,
+        conversation_id=None,
+        role="classifier",
+        estimate_tokens=expected,
+        clock=lambda: NOW,
+        chain=pools,
+    )
+    reply = {"raw": AIMessage('{"intent": "question"}'), "parsed": object()}
+    # No usage reported, so the settled value is the reservation: it shows what was reserved.
+    chain = build_chain_of(pools, [ScriptedRunnable(reply)])
+
+    await invoke_model(chain, prompt, tracker)
+
+    assert counter(owner_conn, pools[0]) == CounterRow(
+        count=1, tokens_reserved=0, tokens_used=expected
+    )

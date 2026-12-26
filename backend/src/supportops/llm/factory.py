@@ -112,15 +112,41 @@ def build_chain(slots: Sequence[tuple[Pool, "Runnable[Any, Any]"]]) -> "AnswerCh
     return wrapped[0].with_fallbacks(wrapped[1:])
 
 
+# The roles that return a schema, with the model they start at (Q2: the smallest Groq model, so
+# the primary's small daily pool is kept for answers and the order agent).
+STRUCTURED_ROLES = ("classifier", "collect_details")
+STRUCTURED_START = "openai/gpt-oss-20b"
+
+
+def chain_pools(chain: "AnswerChain") -> list[Pool]:
+    """The pools of a chain's models, in chain order (the tracker's refused-row and full check)."""
+    return [slot.pool for slot in (chain.runnable, *chain.fallbacks)]  # type: ignore[attr-defined]
+
+
+def estimate_call_tokens(
+    messages: "Sequence[BaseMessage]", role: LlmRole, settings: Settings
+) -> int:
+    """What one call of `role` may use at most: its prompt plus its OWN output cap.
+
+    The reservation must not borrow the answer's cap: a classifier call reserves a few hundred
+    tokens, not the answer's 800, so a day's pool is not drained by the small calls.
+    """
+    from supportops.chat.prompt import estimate_tokens
+
+    prompt = sum(estimate_tokens(str(message.content)) for message in messages)
+    return prompt + role_max_output(role, settings)
+
+
 def get_model(role: LlmRole, settings: Settings, *, start_at: str | None = None) -> "AnswerChain":
     """The chain for a role. `start_at` (the eval's `--model`) drops the models before that ID.
 
     `answer` streams plain text. `order_agent` binds the two order tools to every model, so a
-    model can answer with a tool call. The structured roles arrive with the classifier work.
+    model can answer with a tool call. `classifier` and `collect_details` return a schema:
+    their chains start at the smallest Groq model and fall through to Gemini.
     """
-    if role not in ("answer", "order_agent"):
-        raise NotImplementedError(f"no chain for role {role!r} yet")
     slots = build_answer_models(settings, max_tokens=role_max_output(role, settings))
+    if role in STRUCTURED_ROLES:
+        start_at = start_at or STRUCTURED_START
     if start_at is not None:
         names = [pool.model for pool, _ in slots]
         if start_at not in names:
@@ -135,7 +161,30 @@ def get_model(role: LlmRole, settings: Settings, *, start_at: str | None = None)
             (pool, model.bind_tools([LookupOrderArgs, ListOrdersArgs])) for pool, model in slots
         ]
         return build_chain(with_tools)
+    if role in STRUCTURED_ROLES:
+        schema = _structured_schema(role)
+        # include_raw keeps the raw message next to the parsed object, so BudgetedModel can read
+        # the token usage and the finish reason (a cut-off JSON falls through to the next model).
+        structured = [
+            (
+                pool,
+                model.with_structured_output(schema, method="json_schema", include_raw=True),
+            )
+            for pool, model in slots
+        ]
+        return build_chain(structured)
     return build_chain(slots)
+
+
+def _structured_schema(role: str) -> type:
+    """The pydantic schema of a structured role (imported late: the graph imports this module)."""
+    if role == "classifier":
+        from supportops.graph.nodes.classify import IntentResult
+
+        return IntentResult
+    from supportops.graph.nodes.refund import RefundDetails
+
+    return RefundDetails
 
 
 async def stream_answer(

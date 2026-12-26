@@ -135,6 +135,14 @@ async def probe_list_orders(session: AsyncSession, world: TwoTenants, tenant_id:
     return {row.id for order in orders for row in (order, *order.items)}
 
 
+async def probe_get_order_by_number(
+    session: AsyncSession, world: TwoTenants, tenant_id: UUID
+) -> set[UUID]:
+    # Both tenants (and both customers) have VO-10001: only the filters pick one row.
+    order = await orders_module().get_order_by_number(session, tenant_id, world.b1.id, "VO-10001")
+    return {order.id} if order else set()
+
+
 async def probe_copy_orders(session: AsyncSession, world: TwoTenants, tenant_id: UUID) -> set[UUID]:
     copied = await orders_module().copy_orders(
         session,
@@ -329,6 +337,36 @@ async def probe_touch_conversation(
     return set()  # a changed updated_at shows up in the snapshot
 
 
+async def probe_set_intent(session: AsyncSession, world: TwoTenants, tenant_id: UUID) -> set[UUID]:
+    await repository("conversations").set_intent(
+        session, tenant_id, world.b.conversation.id, "complaint"
+    )
+    return set()  # a changed intent_last shows up in the snapshot
+
+
+async def probe_set_status(session: AsyncSession, world: TwoTenants, tenant_id: UUID) -> set[UUID]:
+    await repository("conversations").set_status(
+        session, tenant_id, world.b.conversation.id, "escalated"
+    )
+    return set()  # a changed status shows up in the snapshot
+
+
+async def probe_list_conversations(
+    session: AsyncSession, world: TwoTenants, tenant_id: UUID
+) -> set[UUID]:
+    rows = await repository("conversations").list_conversations(
+        session, tenant_id, customer_id=world.b1.id
+    )
+    return {row.id for row in rows}
+
+
+async def probe_list_messages(
+    session: AsyncSession, world: TwoTenants, tenant_id: UUID
+) -> set[UUID]:
+    rows = await repository("messages").list_messages(session, tenant_id, world.b.conversation.id)
+    return {row.id for row in rows}
+
+
 async def probe_add_message(session: AsyncSession, world: TwoTenants, tenant_id: UUID) -> set[UUID]:
     try:
         async with session.begin_nested():
@@ -448,6 +486,7 @@ PROBES: dict[str, Probe] = {
     "users.delete_expired_demo_users": probe_delete_expired_demo_users,
     "users.expired_demo_conversation_ids": probe_expired_demo_conversation_ids,
     "orders.list_orders": probe_list_orders,
+    "orders.get_order_by_number": probe_get_order_by_number,
     "orders.copy_orders": probe_copy_orders,
     "documents.create_document": probe_create_document,
     "documents.get_document": probe_get_document,
@@ -466,6 +505,10 @@ PROBES: dict[str, Probe] = {
     "conversations.create_conversation": probe_create_conversation,
     "conversations.get_conversation": probe_get_conversation,
     "conversations.touch_conversation": probe_touch_conversation,
+    "conversations.list_conversations": probe_list_conversations,
+    "messages.list_messages": probe_list_messages,
+    "conversations.set_intent": probe_set_intent,
+    "conversations.set_status": probe_set_status,
     "messages.add_message": probe_add_message,
     "messages.recent_messages": probe_recent_messages,
     "llm_calls.record_llm_call": probe_record_llm_call,

@@ -2,6 +2,7 @@
 
 import re
 from pathlib import Path
+from typing import Any, Literal
 
 import pytest
 from langchain_google_genai import ChatGoogleGenerativeAI
@@ -239,6 +240,8 @@ def test_chat_services_gain_chains_that_default_to_none() -> None:
     services = ChatServices(models=object(), answer_chain=lambda: None, pools=list)  # type: ignore[arg-type,return-value]
 
     assert services.agent_chain is None
+    assert services.classifier_chain is None
+    assert services.details_chain is None
 
 
 def test_the_structured_role_caps_cover_a_long_echoed_reason() -> None:
@@ -258,3 +261,54 @@ def test_the_structured_role_caps_cover_a_long_echoed_reason() -> None:
     assert echoed + reasoning_headroom <= ROLE_MAX_OUTPUT["collect_details"]
     assert ROLE_MAX_OUTPUT["classifier"] == 300
     assert role_max_output("collect_details", settings()) == 600
+
+
+def structured_binding(wrapper: Any) -> Any:
+    """The model with its schema bound. `with_structured_output(include_raw=True)` builds
+    `{raw: bound_model} | parser`, so the bound model sits in the first step's `raw` branch."""
+    return wrapper.model.first.steps__["raw"]
+
+
+@pytest.mark.parametrize(
+    ("role", "schema"),
+    [("classifier", "IntentResult"), ("collect_details", "RefundDetails")],
+)
+def test_the_structured_roles_start_at_the_small_model_and_fall_through_to_gemini(
+    role: Literal["classifier", "collect_details"], schema: str
+) -> None:
+    from supportops.llm.factory import ROLE_MAX_OUTPUT, get_model
+
+    chain = get_model(role, settings())
+    wrappers = [chain.runnable, *chain.fallbacks]
+
+    assert [w.pool.model for w in wrappers] == ["openai/gpt-oss-20b", "gemini-3.5-flash-lite"]
+    assert [w.position for w in wrappers] == [0, 1]
+    for wrapper in wrappers:
+        binding = structured_binding(wrapper)
+        # LangChain records the structured-output request the same way for every provider.
+        fmt = binding.kwargs["ls_structured_output_format"]
+        assert fmt["kwargs"] == {"method": "json_schema"}
+        assert fmt["schema"]["title"] == schema
+        assert "tools" not in binding.kwargs  # structured output and tools never share a chain
+        model = binding.bound
+        cap = getattr(model, "max_tokens", None) or model.max_output_tokens
+        assert cap == ROLE_MAX_OUTPUT[role]
+
+
+def test_the_structured_chain_keeps_the_raw_message_for_usage_and_finish_reason() -> None:
+    from supportops.llm.factory import get_model
+
+    chain = get_model("classifier", settings())
+    parser = chain.runnable.model.last  # type: ignore[attr-defined]
+
+    # include_raw=True: the parser step ADDS `parsed` and `parsing_error` next to `raw`
+    # (RunnableAssign), which is what BudgetedModel reads usage and finish_reason from.
+    assert "parsed" in parser.runnable.mapper.steps__  # type: ignore[attr-defined]
+    assert set(chain.runnable.model.first.steps__) == {"raw"}  # type: ignore[attr-defined]
+
+
+def test_an_unknown_start_at_is_refused_for_the_structured_roles() -> None:
+    from supportops.llm.factory import get_model
+
+    with pytest.raises(ValueError):
+        get_model("classifier", settings(), start_at="no/such-model")

@@ -6,12 +6,24 @@ is code (`graph/builder.py`), so a model that picks the wrong intent can mislead
 but never run a tool: tools need their own gates (ownership, approvals).
 """
 
+import logging
 from collections.abc import Sequence
+from typing import Any
 
 from langchain_core.messages import BaseMessage, SystemMessage
+from langgraph.runtime import Runtime
 from pydantic import BaseModel
 
-from supportops.graph.state import Intent, RefundDraft, history_window
+from supportops.chat.events import ERROR_MESSAGES, ErrorEvent
+from supportops.db.repositories.conversations import set_intent
+from supportops.db.session import tenant_session
+from supportops.graph.context import TurnCapReached, TurnContext
+from supportops.graph.nodes.replies import CAP_MESSAGE, failed_update, speak
+from supportops.graph.state import ConversationState, Intent, RefundDraft, history_window
+from supportops.llm.factory import chain_pools, estimate_call_tokens, invoke_model
+from supportops.llm.tracker import LlmCallTracker
+
+logger = logging.getLogger(__name__)
 
 CLASSIFIER_PROMPT = (
     "You route the newest message of a customer in an online store's support chat. "
@@ -70,3 +82,48 @@ def classifier_messages(
     if pending_action is not None:
         system += PENDING_REFUND_HINT
     return [SystemMessage(system), *history_window(messages, window)]
+
+
+async def classify_intent(
+    state: ConversationState, runtime: Runtime[TurnContext]
+) -> dict[str, Any]:
+    """Decide where the newest message goes, and remember the answer in `intent_last`.
+
+    One structured, non-streamed call. If it cannot run (every model failed, or every pool is
+    full) the turn ends with `error {unavailable}`: falling back to `rag_answer` would spend a
+    second call on a message we could not even route, and could never create a ticket (R12).
+    """
+    context = runtime.context
+    chain = context.services.classifier_chain
+    try:
+        if chain is None:
+            raise RuntimeError("the classifier chain is not configured")
+        context.calls.take()
+        prompt = classifier_messages(
+            state["messages"],
+            human_offered=state.get("human_offered", False),
+            pending_action=state.get("pending_action"),
+            window=context.settings.chat_history_messages,
+        )
+        model = chain()
+        tracker = LlmCallTracker(
+            context.engine,
+            tenant_id=context.conversation.tenant_id,
+            conversation_id=context.conversation.id,
+            role="classifier",
+            estimate_tokens=estimate_call_tokens(prompt, "classifier", context.settings),
+            clock=context.clock,
+            chain=chain_pools(model),
+        )
+        result = await invoke_model(model, prompt, tracker)
+        intent: Intent = result["parsed"].intent
+    except TurnCapReached:
+        return await speak(runtime, CAP_MESSAGE)
+    except Exception:
+        logger.warning("The classifier could not run", exc_info=True)
+        runtime.stream_writer(ErrorEvent(code="unavailable", message=ERROR_MESSAGES["unavailable"]))
+        return failed_update()
+    conversation = context.conversation
+    async with tenant_session(context.engine, conversation.tenant_id) as session:
+        await set_intent(session, conversation.tenant_id, conversation.id, intent)
+    return {"intent": intent}

@@ -36,7 +36,7 @@ CHECKPOINT_DATA_TABLES = ("checkpoints", "checkpoint_blobs", "checkpoint_writes"
 POOL_MIN, POOL_MAX = 2, 4
 
 # Which nodes the compiled graph contains. It changes with each build phase (A, then B, then C).
-GRAPH_PHASE: Literal["A", "B", "C"] = "A"
+GRAPH_PHASE: Literal["A", "B", "C"] = "B"
 
 
 @dataclass(frozen=True)

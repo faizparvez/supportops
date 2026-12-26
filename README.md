@@ -133,6 +133,9 @@ venv/Scripts/python -m eval.run --suite llm --ids ret-001,ret-002,una-001
 
 # Live check of every configured answer model (local only, never in CI): one tiny call each.
 venv/Scripts/python scripts/smoke_llm_chain.py
+# The structured-output check (classifier and refund-details prompts, one real call each on the
+# smallest Groq model). Local only: it refuses when CI is set and exits 2 without GROQ_API_KEY.
+venv/Scripts/python scripts/smoke_llm_chain.py --structured
 ```
 
 **Integration tests** (`backend/tests/integration/`) need a real Postgres. They run when `TEST_DATABASE_URL` and `TEST_APP_DATABASE_URL` are set. Point both at the Neon **`test`** branch, never `dev`, because the tests migrate down and up and empty the tables. Without them they are skipped. CI always runs them, against a `pgvector/pgvector:pg17` service container, plus a few that need a superuser. CI also counts rows that crossed a tenant boundary and fails unless the count is 0.

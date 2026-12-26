@@ -11,7 +11,14 @@ from typing import Literal
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-Scope = Literal["llm_model_day", "chat_ip_hour", "chat_ip_day", "login_ip", "login_account"]
+Scope = Literal[
+    "llm_model_day",
+    "chat_ip_hour",
+    "chat_ip_day",
+    "login_ip",
+    "login_account",
+    "conversation_poll_ip_minute",
+]
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 

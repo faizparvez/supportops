@@ -22,16 +22,16 @@
 
 | Concept | What it shows | Milestone | Where it lives *(planned)* | Interview one-liner |
 |---|---|---|---|---|
-| LangGraph state graph | Explicit, testable workflow instead of one big prompt | M4 | `graph/build.py`, `graph/state.py` | "Every route is an edge I can unit-test with a fake model." |
-| Intent classification + routing | Question / order / refund / complaint | M4 | `graph/nodes/classify_intent.py` | "Structured output into a Literal, then conditional edges." |
-| Structured output | Typed LLM results | M4–M5 | `classify_intent.py`, `graph/nodes/collect_details.py` | "`with_structured_output` into Pydantic, validated before use." |
-| Tool use | Order lookup, list orders, tickets, refund request, escalate | M4–M5 | `tools/` | "Tools take business args only; tenant and customer are injected from state." |
+| LangGraph state graph | Explicit, testable workflow instead of one big prompt | M4 | `graph/builder.py`, `graph/state.py`, `graph/context.py` | "Every route is an edge I can unit-test with a fake model." |
+| Intent classification + routing | Question / order / refund / complaint | M4 | `graph/nodes/classify.py` | "Structured output into a Literal, then conditional edges." |
+| Structured output | Typed LLM results | M4–M5 | `graph/nodes/classify.py`, `graph/nodes/refund.py` (`collect_details`, phase C), `llm/factory.py` | "`with_structured_output` into Pydantic, validated before use." |
+| Tool use | Order lookup, list orders, tickets, refund request, escalate | M4–M5 | `graph/tools.py` (`run_tool`), `graph/nodes/orders.py`, `db/repositories/orders.py` | "Tools take business args only; tenant and customer are injected from state." |
 | Checkpointing / durable state | Conversations survive restarts and sleeps | M4 | `graph/runner.py` (`AsyncPostgresSaver`) | "thread_id = conversation_id in Postgres; the runner is the only checkpointer user." |
 | Interrupts / human-in-the-loop | Refunds pause for an admin | M5 | `graph/nodes/approval_gate.py`, `api/admin_approvals.py` | "`interrupt()` pauses; the admin endpoint writes the decision, then `Command(resume)`." |
 | Enforcement in code, not prompts | The AI can't move money | M5 | `graph/nodes/execute_mock_refund.py`, `policy/refund_policy.py` | "There's no execute tool; the executor re-reads the approval row and refuses otherwise." |
 | Idempotent side effects on resume | Nodes re-run after an interrupt | M5 | `tools/request_refund.py` (upsert) | "Resume replays the node, so the insert is an upsert on (conversation, order)." |
 | Deterministic business rules | Refund policy as plain Python with an injectable clock | M5 | `policy/refund_policy.py` | "Rules decide eligibility; the LLM only collects the details." |
-| Escalation / handoff | Ticket with full transcript | M4 | `graph/nodes/escalate.py`, `tools/create_ticket.py` | "The transcript is built server-side, never by the model." |
+| Escalation / handoff | Ticket with full transcript | M4 | `graph/nodes/escalate.py`, `db/repositories/tickets.py` | "The transcript is built server-side, never by the model." |
 
 ## Safety and security
 

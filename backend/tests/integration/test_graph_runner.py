@@ -96,7 +96,10 @@ async def test_the_graph_gives_the_same_events_rows_and_calls_as_answer_turn(
     ) == comparable_messages(messages_of(owner_conn, two_tenants.a.id, direct.id))
     rows = llm_call_rows(owner_conn, two_tenants.a.id)
     by_conversation = {
-        c.id: comparable_llm_rows([r for r in rows if r["conversation_id"] == c.id])
+        # Phase B adds a classifier call to every graph turn (spec 06 Q1): compare the answers.
+        c.id: comparable_llm_rows(
+            [r for r in rows if r["conversation_id"] == c.id and r["role"] == "answer"]
+        )
         for c in (direct, graphed)
     }
     assert len(by_conversation[direct.id]) == 1

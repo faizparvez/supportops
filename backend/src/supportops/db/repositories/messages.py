@@ -55,3 +55,22 @@ async def recent_messages(
     )
     newest_first = list((await session.execute(query)).scalars())
     return newest_first[::-1]
+
+
+async def list_messages(
+    session: AsyncSession, tenant_id: UUID, conversation_id: UUID
+) -> list[Message]:
+    """Every user and assistant message of a conversation, oldest first: the page's history.
+
+    A conversation is capped by the chat's own limits, so no paging is needed yet (R14).
+    """
+    query = (
+        select(Message)
+        .where(
+            Message.tenant_id == tenant_id,
+            Message.conversation_id == conversation_id,
+            Message.role.in_(CHAT_ROLES),
+        )
+        .order_by(Message.created_at, Message.id)
+    )
+    return list((await session.execute(query)).scalars())
