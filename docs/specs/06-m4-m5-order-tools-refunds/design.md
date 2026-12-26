@@ -1,7 +1,7 @@
 # Design 06: LangGraph router, order tools and refund approval
 
 - **Spec:** [spec.md](spec.md)
-- **Status:** Draft
+- **Status:** Approved
 - **Date:** 2026-12-26
 
 ## Summary
