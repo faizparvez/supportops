@@ -1,7 +1,7 @@
 Result: PASS
 Date: 2026-12-25
 
-Commit validated: `a046251` (branch `feat/05-azure-vm-deploy`). As instructed, the full test suite was not run locally: the backend suite result comes from CI run 51748722959 on `a046251`. VM evidence comes from the author's notes in `tasks.md` (T22, T23, T23b). The [after merge] criteria are reported as **pending**, not failed (spec, "Acceptance criteria").
+Commit validated: `a046251` (branch `feat/05-azure-vm-deploy`). As instructed, the full test suite was not run locally: the backend suite result comes from CI run 51748722959 on `a046251`. VM evidence comes from the author's notes in `tasks.md` (T22, T23, T23b). The [after merge] criteria were pending at validation time. They passed on 2026-12-26 with the evidence below (main CI run 51781720163 on `363c5c6`, the VM, the ADR-0025 measurements table).
 
 Build tasks: T1–T23b are all ticked. T24–T27 are the finish stages (validate, test, review, learn), not build tasks.
 
@@ -43,24 +43,24 @@ Build tasks: T1–T23b are all ticked. T24–T27 are the finish stages (validate
 | AC16 [before merge] | The deploy job is skipped in CI run 51748722959 (not a `main` push). `test_deploy_settings_step_warns_and_exits_0`, `test_deploy_ssh_pins_the_host_key_and_sends_only_the_sha` and `test_ci_never_scans_or_skips_the_host_key` pass | pass |
 | AC17 [before merge] | `test_bad_sha_over_ssh_exits_2_before_any_docker_call` and `test_bad_sha_as_argument_exits_2_before_any_docker_call` (`abc`, 39 characters, upper-case, `<sha>; rm -rf /`, `id`, empty) pass. T22/T23b evidence: with the CI key, both `'id'` and no command exit 2 without a shell (PTY denied) | pass |
 | AC18 [before merge] | `test_failed_pull_exits_4_and_changes_nothing`, `test_unhealthy_new_sha_rolls_back_to_the_previous_one`, `test_wrong_running_image_rolls_back`, `test_healthy_deploy_records_the_new_sha_and_exits_0`, `test_health_is_probed_inside_the_container_never_the_public_url` and `test_unhealthy_first_deploy_exits_6_and_leaves_the_app` pass | pass |
-| AC19 [after merge] | Needs the first `main` deploy. The static part, `test_deploy_job_checks_the_public_health_url`, passes | pending |
-| AC20 [after merge] | Needs two deploys. The logic is covered by `test_prune_removes_every_tag_except_current_and_previous` (pass) | pending |
-| AC21 [after merge] | Needs the deploy log. The static parts, `test_deploy_key_file_is_removed_in_an_always_step`, `test_deploy_key_is_written_private_and_never_echoed` and `test_secrets_and_vars_are_read_only_through_env`, pass | pending |
+| AC19 [after merge] | `test_deploy_job_checks_the_public_health_url` passes. Live evidence: `main` CI run 51781720163 on `363c5c6`, deploy job green, `deploy.sh` exit 0, public `/health` 200 with `"db":"ok"` | pass |
+| AC20 [after merge] | `test_prune_removes_every_tag_except_current_and_previous` passes. Live evidence: the VM holds only the `363c5c6` and `12acc36` image tags | pass |
+| AC21 [after merge] | `test_deploy_key_file_is_removed_in_an_always_step`, `test_deploy_key_is_written_private_and_never_echoed` and `test_secrets_and_vars_are_read_only_through_env` pass. Live evidence: the deploy log of run 51781720163 shows no IP, key or database URL | pass |
 | AC22 [before merge] | T22 evidence: the 2G swap survives a reboot; `unattended-upgrades` is enabled; `passwordauthentication no`. T23: public `/health` returns 200 after a VM reboot | pass |
 | AC23 [before merge part] | T23 evidence: public `/health` reports `"db":"ok"`; `app.env` holds only `APP_DATABASE_URL` among the `*DATABASE_URL` keys | pass |
-| AC23 [after merge part] | Sample orders and indexed documents need the SPA image on `main` | pending |
-| AC24 [after merge] | The runbook's rollback goes through `deploy.sh` (`test_runbook_rollback_goes_through_deploy_sh` passes). Not yet run on the VM | pending |
+| AC23 [after merge part] | On https://supportops.me/app/ the sample orders and the 5 documents (all Indexed) show | pass |
+| AC24 [after merge] | `test_runbook_rollback_goes_through_deploy_sh` passes. On the VM: manual rollback to `12acc36` and roll forward to `363c5c6`, both exit 0 | pass |
 | AC25 [before merge] | `test_runbook_migrations_before_merge_has_the_procedure`, `test_runbook_has_the_migration_head_check` and `test_readme_links_to_the_runbook_database_sections` pass | pass |
 | AC26 [before merge] | `test_adr0025_supersedes_the_0023_host_decision`, `test_adr0023_has_a_status_line_naming_0025`, `test_adr_index_lists_0025` and `test_adr0022_no_longer_adds_arm64_with_an_oracle_switch` pass. `test_adr0023_diff_only_adds_lines` passes locally against `main` (CI skips it: shallow checkout) | pass |
 | AC27 [before merge] | `test_readme_names_render_only_as_history`, `test_readme_deploy_section_describes_the_vm_pipeline`, `test_roadmap_oracle_entry_is_replaced_by_this_feature`, `test_roadmap_m9_deploy_task_names_the_vm` and `test_resume_map_deploy_row_names_the_vm_files` pass | pass |
-| AC28 [after merge] | `test_adr0025_has_the_measurements_table` passes (the table exists, marked pending). The R30 measurements need the deployed image and real chat traffic | pending |
+| AC28 [after merge] | `test_adr0025_has_the_measurements_table` passes. The ADR table holds the R30 measurements for `363c5c6`: `memory.peak` 542 MiB (26.5% of 2 GiB), `memory.current` 538 MiB, `OOMKilled=false`, `RestartCount=0`, host 1189 of 3856 MiB used, 0 swap | pass |
 | AC29 [before merge] | `test_runbook_copies_deploy_files_by_hand_and_checks_hashes` passes. T22 evidence: the VM's `sha256sum` of `compose.yaml`, `Caddyfile` and `deploy.sh` matches this branch | pass |
 | AC30 [before merge] | T23 evidence: the rehearsal deployed `12acc36…` with exit 0; public `/health` 200 with `"db":"ok"` and a valid certificate. T23b: `state/current` holds `12acc36e7fbd5b4cba91d98cc074ff46927b2f00` | pass |
 
 ## Problems
 None of these block the feature. Each is a gap to note:
 
-1. `backend/tests/unit/test_m0b_repo_acceptance.py:466` and `:497` skip forever ("T25 pending: Render memory … recorded in ADR-0023 after merge"). This feature removed Render (R22), so those Render measurements will never be taken, and the skips now hide a dead gap instead of a pending one. Likely cause: M0b's T25 was never closed when ADR-0025 superseded the host. Retire or rewrite the two tests and close M0b's T25 as superseded.
+1. `backend/tests/unit/test_m0b_repo_acceptance.py:466` and `:497` skip forever ("T25 pending: Render memory … recorded in ADR-0023 after merge"). This feature removed Render (R22), so those Render measurements will never be taken, and the skips now hide a dead gap instead of a pending one. Likely cause: M0b's T25 was never closed when ADR-0025 superseded the host. Retire or rewrite the two tests and close M0b's T25 as superseded. Update 2026-12-26: the two Render tests stay skipped until the January cleanup.
 2. `backend/tests/unit/test_azure_deploy_repo_acceptance.py:467` (`test_adr0023_diff_only_adds_lines`) always skips in CI because the checkout is shallow (no `main` ref). Here it was proven locally only. Likely cause: `actions/checkout` runs with its default `fetch-depth: 1`. A `git fetch --depth=… origin main` in the backend job would let CI enforce AC26.
-3. T23 evidence: one laptop demo login hung after the VM sat idle (likely a dead pooled Neon connection). Commit `a046251` ("allow slow Neon wake-ups and drop dead connections") targets this, but the rehearsal image `12acc36` predates it, so the fix is unproven on the VM. Repeat the idle-login test after the first `main` deploy, as T23 notes.
+3. T23 evidence: one laptop demo login hung after the VM sat idle (likely a dead pooled Neon connection). Commit `a046251` ("allow slow Neon wake-ups and drop dead connections") targets this, but the rehearsal image `12acc36` predates it, so the fix was unproven on the VM. Update 2026-12-26: after the `main` deploy and a day idle, the idle-login check worked.
 4. Cosmetic: the 2g gating smoke's summary row shows the verdict `FAIL` (112.7% / 113.2%) because the percentages are still computed against the old Render 512 MiB budget (`scripts/smoke_container.sh:155`). The step passes and the comment documents this, but a reader of the CI summary may misread it now that 2g is the real limit.

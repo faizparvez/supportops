@@ -16,7 +16,7 @@ The design and build order live in four docs. Read the relevant one before start
 
 ## Current state
 
-M0a, M0b, M1, M2 (slim) and M3 done. M1: `tenants`, `users`, `orders` and `order_items` with forced RLS, JWT cookie sessions with CSRF, one-click demo login, seeder, demo-user cleanup, SPA login and orders pages. M2: `documents`, `chunks` and `jobs` with forced RLS, Markdown and PDF upload, a `SKIP LOCKED` ingestion worker (`supportops.jobs`) with leases and fenced completion, bge-small embeddings, seeded policy documents, and the admin document list. M3: `conversations`, `messages`, `llm_calls` (forced RLS) and `rate_counters`; hybrid search (pgvector + full-text, RRF) with a MiniLM rerank; a three-Groq-model chain with a Gemini fallback, each model behind a daily token and request pool; a grounded prompt with a citation check in code and abstention with a human offer; `POST /conversations` and an SSE `POST /chat/{id}/messages`; per-IP chat and login limits; the SPA chat page; the golden set with a deterministic eval in CI and a local LLM eval. No Render service was ever created, so nothing is hosted: the Oracle deploy comes next. See Commands below. The stack is recorded in `docs/adr/` (index: `docs/adr/README.md`). Summary:
+M0a, M0b, M1, M2 (slim) and M3 done. M1: `tenants`, `users`, `orders` and `order_items` with forced RLS, JWT cookie sessions with CSRF, one-click demo login, seeder, demo-user cleanup, SPA login and orders pages. M2: `documents`, `chunks` and `jobs` with forced RLS, Markdown and PDF upload, a `SKIP LOCKED` ingestion worker (`supportops.jobs`) with leases and fenced completion, bge-small embeddings, seeded policy documents, and the admin document list. M3: `conversations`, `messages`, `llm_calls` (forced RLS) and `rate_counters`; hybrid search (pgvector + full-text, RRF) with a MiniLM rerank; a three-Groq-model chain with a Gemini fallback, each model behind a daily token and request pool; a grounded prompt with a citation check in code and abstention with a human offer; `POST /conversations` and an SSE `POST /chat/{id}/messages`; per-IP chat and login limits; the SPA chat page; the golden set with a deterministic eval in CI and a local LLM eval. Feature 05 (Azure deploy) is also done and live at https://supportops.me. See Commands below. The stack is recorded in `docs/adr/` (index: `docs/adr/README.md`). Summary:
 
 - **Backend:** Python 3.13 + uv, FastAPI, SQLAlchemy 2 async + Alembic, psycopg 3.
 - **Frontend:** Vite + React + TypeScript SPA.
@@ -24,7 +24,7 @@ M0a, M0b, M1, M2 (slim) and M3 done. M1: `tenants`, `users`, `orders` and `order
 - **AI:** LangGraph `StateGraph` with `AsyncPostgresSaver`. LangChain chat-model interface with Groq primary and Gemini Flash-Lite fallback. fastembed with bge-small-en-v1.5 for embeddings and MiniLM-L6 for reranking.
 - **Safety, monitoring, quality:** Presidio, Prompt Guard 2 (Groq-hosted), Langfuse Cloud, own eval harness + Ragas.
 - **Isolation rule:** LangGraph checkpoint tables are outside RLS, so every path that reads or resumes graph state must go through the ownership guard (ADR-0011).
-- **Deploy:** Render free, with Oracle Always Free as the fallback if memory tests fail.
+- **Deploy:** Azure VM (Docker Compose + Caddy), GHCR image by SHA, CI deploys over SSH (ADR-0025); Render and Oracle are not used.
 
 ## Environment (hard constraints)
 

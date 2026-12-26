@@ -75,11 +75,11 @@ The VM is built and operated with [`docs/runbook-azure-vm.md`](../runbook-azure-
 
 ## Measurements (R30)
 
-_Pending (after merge, R30): filled after the first CI deploy of an image with the SPA, following the runbook's "Measurements (R30)" section._
+Measured on the VM after the first CI deploy of an image with the SPA, following the runbook's "Measurements (R30)" section.
 
 | Date and SHA | Chat turns (reranker on) | `memory.peak` (MiB) | `memory.current` (MiB) | % of 2 GiB | Host `free -m` used (MiB) | Swap used (MiB) | `OOMKilled` | `RestartCount` |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| _pending_ | _pending_ | _pending_ | _pending_ | _pending_ | _pending_ | _pending_ | _pending_ | _pending_ |
+| 2026-12-26, `363c5c634db7d3ea313348665262448264d6a06e` | about 10, including abstentions, after about a day of real chats | 542 (568582144 bytes) | 538 (564461568 bytes) | 26.5% | 1189 of 3856 | 0 | false | 0 |
 
 The peak must stay below 2 GiB with `OOMKilled=false` and `RestartCount=0`.
 
