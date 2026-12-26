@@ -446,6 +446,24 @@ venv/Scripts/python -m alembic -c backend/alembic.ini current   # prod: must pri
 exit
 ```
 
+**Checkpoint tables (spec 06, ADR-0026).** LangGraph's tables are not Alembic's, so a second owner-role step follows the migration, in the same shell and also before the merge. It is safe to rerun, and it must be rerun after any upgrade of `langgraph-checkpoint-postgres`:
+
+```bash
+# laptop, Git Bash, repo root, on the feature branch (same owner-URL shell as above)
+venv/Scripts/python -m supportops.graph.setup
+```
+
+The release also needs `CHECKPOINT_DATABASE_URL` in the VM's `app.env`: the `supportops_app` role on `prod`'s **direct** (non-pooled) host, same format as `APP_DATABASE_URL`. `deploy/deploy.sh` refuses a secrets file without it, so the new script must be on the VM before the merge. Copy it as in section 6, "Copying the deploy files", then compare hashes:
+
+```bash
+# laptop, repo root
+sha256sum deploy/deploy.sh
+# VM, as azureuser: the two hashes must be identical
+cd /opt/supportops && sha256sum deploy.sh
+```
+
+Order, all before the merge: migrations, `graph.setup`, `CHECKPOINT_DATABASE_URL` in `app.env`, `deploy.sh` copied and checked. Then merge.
+
 ### Manual checks
 
 Run these after the rehearsal and after any change to the host. `BASE=https://<domain>`.

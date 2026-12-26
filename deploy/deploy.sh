@@ -171,7 +171,7 @@ check_secrets_file() {
       problems+=("placeholder left in $(key_label "$key")")
     fi
   done
-  for key in APP_DATABASE_URL JWT_SECRET IP_HASH_SECRET; do
+  for key in APP_DATABASE_URL CHECKPOINT_DATABASE_URL JWT_SECRET IP_HASH_SECRET; do
     if [ -z "${PARSED[$key]-}" ]; then
       problems+=("missing $key")
     fi

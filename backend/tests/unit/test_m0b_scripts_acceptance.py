@@ -411,5 +411,6 @@ def test_ci_jobs_create_roles_and_use_the_right_one() -> None:
         "TEST_APP_DATABASE_URL": "supportops_app",
         "TEST_SUPERUSER_DATABASE_URL": "postgres",
         "APP_DATABASE_URL": "supportops_app",
+        "CHECKPOINT_DATABASE_URL": "supportops_app",  # spec 06: the image job's runner pool
     }
     assert workflow.count("< scripts/ci_create_roles.sql") == 2, "backend and image jobs"

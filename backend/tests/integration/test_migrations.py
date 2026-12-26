@@ -22,7 +22,9 @@ M3_TABLES = {"conversations", "messages", "llm_calls", "rate_counters"}
 def public_tables(database_url: SecretStr) -> set[str]:
     with psycopg.connect(to_libpq_url(database_url.get_secret_value())) as conn:
         rows = conn.execute("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
-        return {name for (name,) in rows}
+        # LangGraph's tables come from `python -m supportops.graph.setup`, not from Alembic, and
+        # a downgrade leaves them alone (ADR-0026).
+        return {name for (name,) in rows if not name.startswith("checkpoint")}
 
 
 def has_vector_extension(database_url: SecretStr) -> bool:

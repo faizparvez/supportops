@@ -144,6 +144,12 @@ venv/Scripts/python -m alembic -c backend/alembic.ini upgrade head
 venv/Scripts/python -m alembic -c backend/alembic.ini revision -m "add tenants"   # new empty revision
 ```
 
+LangGraph's checkpoint tables are created by its own setup, not by Alembic. Run it after every `upgrade head` (it is safe to repeat), and again after upgrading `langgraph-checkpoint-postgres`:
+
+```bash
+venv/Scripts/python -m supportops.graph.setup    # owner role (DATABASE_URL): creates the tables, grants the app role
+```
+
 The URL comes from `DATABASE_URL`, never from `alembic.ini`. Production (`prod`) is migrated from the laptop **before** the feature that needs it is merged: see the runbook's [Migrations before merge](docs/runbook-azure-vm.md#migrations-before-merge).
 
 ## Dependencies

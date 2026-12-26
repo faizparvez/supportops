@@ -4,7 +4,7 @@ import asyncio
 import logging
 import time
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager, suppress
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from datetime import timedelta
 
 from fastapi import Depends, FastAPI
@@ -19,6 +19,7 @@ from supportops.clock import Clock, get_clock
 from supportops.config import Settings, get_settings
 from supportops.db.engine import Database, open_database
 from supportops.demo.cleanup import cleanup_loop
+from supportops.graph.runner import GraphRunner, open_graph_runner
 from supportops.jobs.worker import Worker
 from supportops.retrieval.models import ModelCache
 
@@ -43,32 +44,45 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if database.engine is None:
         yield
         return
-    # Not awaited, so a slow or failing first run can't delay startup or /health (R34). The
-    # variable also keeps the task alive: asyncio itself only holds a weak reference.
-    cleanup = asyncio.create_task(
-        cleanup_loop(database.engine, timedelta(minutes=settings.cleanup_interval_minutes)),
-        name="demo-cleanup",
-    )
-    tasks = [cleanup]
-    if settings.worker_in_process:
-        # The model loads on the first job, not here, so startup stays fast (R13, R28).
-        # The default worker gets its embedder from the shared cache, so the chat and the worker
-        # hold one copy of bge-small between them.
-        models: ModelCache = app.state.models
-        factory: WorkerFactory = app.state.worker_factory or (
-            lambda e: Worker(e, settings, embedder_factory=models.embedder)
+    # The runner owns the checkpoint pool, so it opens before the tasks that may use it and
+    # closes after them. Tests that pass their own runner keep it.
+    async with AsyncExitStack() as stack:
+        if app.state.graph_runner is None:
+            app.state.graph_runner = await stack.enter_async_context(open_graph_runner(settings))
+            if app.state.graph_runner is None:
+                logger.warning("CHECKPOINT_DATABASE_URL is not set; chat answers 503")
+        # Not awaited, so a slow or failing first run can't delay startup or /health (R34). The
+        # variable also keeps the task alive: asyncio itself only holds a weak reference.
+        cleanup = asyncio.create_task(
+            cleanup_loop(
+                database.engine,
+                timedelta(minutes=settings.cleanup_interval_minutes),
+                app.state.graph_runner,
+            ),
+            name="demo-cleanup",
         )
-        app.state.worker = factory(database.engine)
-        tasks.append(asyncio.create_task(app.state.worker.run_forever(), name="ingestion-worker"))
-    yield
-    # Stop the tasks first: they may be using connections from the pool that is closed next.
-    for task in tasks:
-        task.cancel()
-    for task in tasks:
-        with suppress(asyncio.CancelledError):
-            await task
-    # Close the DB pool so connections are not left open on Neon.
-    await database.engine.dispose()
+        tasks = [cleanup]
+        if settings.worker_in_process:
+            # The model loads on the first job, not here, so startup stays fast (R13, R28).
+            # The default worker gets its embedder from the shared cache, so the chat and the worker
+            # hold one copy of bge-small between them.
+            models: ModelCache = app.state.models
+            factory: WorkerFactory = app.state.worker_factory or (
+                lambda e: Worker(e, settings, embedder_factory=models.embedder)
+            )
+            app.state.worker = factory(database.engine)
+            tasks.append(
+                asyncio.create_task(app.state.worker.run_forever(), name="ingestion-worker")
+            )
+        yield
+        # Stop the tasks first: they may be using connections from the pool that is closed next.
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
+            with suppress(asyncio.CancelledError):
+                await task
+        # Close the DB pool so connections are not left open on Neon.
+        await database.engine.dispose()
 
 
 def create_app(
@@ -76,10 +90,12 @@ def create_app(
     *,
     worker_factory: WorkerFactory | None = None,
     chat_services: ChatServices | None = None,
+    graph_runner: GraphRunner | None = None,
     clock: Clock | None = None,
 ) -> FastAPI:
     """Build the app. Tests pass their own Settings, a worker with a fake embedder, chat
-    services over fake models, and a frozen clock for limits that reset at a set time."""
+    services over fake models, a graph runner, and a frozen clock for limits that reset at a
+    set time."""
     settings = settings or get_settings()
     app = FastAPI(
         title="SupportOps API",
@@ -97,6 +113,8 @@ def create_app(
     app.state.worker = None
     # None means "build the real ones on the first chat request" (api/chat.py).
     app.state.chat_services = chat_services
+    # None means "the lifespan opens one from CHECKPOINT_DATABASE_URL", or chat answers 503.
+    app.state.graph_runner = graph_runner
     if clock is not None:
         frozen = clock
         app.dependency_overrides[get_clock] = lambda: frozen

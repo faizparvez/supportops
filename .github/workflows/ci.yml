@@ -136,6 +136,9 @@ jobs:
       # the app's APP_DATABASE_URL; the spike converts it to libpq form itself. Only the app role:
       # the running API is never given the owner's URL.
       APP_DATABASE_URL: postgresql+psycopg://supportops_app:supportops_app@localhost:5432/supportops_test
+      # The graph runner's checkpoint pool (spec 06): the same app role. The smokes run with the
+      # runner open, so startup time and RAM include the pool and the compiled graph.
+      CHECKPOINT_DATABASE_URL: postgresql+psycopg://supportops_app:supportops_app@localhost:5432/supportops_test
     services:
       postgres:
         image: pgvector/pgvector:pg17
@@ -212,6 +215,14 @@ jobs:
           docker exec -i "${{ job.services.postgres.id }}"
           psql -v ON_ERROR_STOP=1 -U postgres -d supportops_test
           < scripts/ci_create_roles.sql
+
+      # The checkpoint tables, as the owner role and with the image's own code: the same step the
+      # runbook runs before a deploy (docs/runbook-azure-vm.md, "Migrations before merge").
+      - name: Create the checkpoint tables
+        run: >-
+          docker run --rm --network host -e APP_ENV=development
+          -e DATABASE_URL=postgresql+psycopg://supportops_owner:supportops_owner@localhost:5432/supportops_test
+          supportops:ci python -m supportops.graph.setup
 
       # ONNX_THREADS=1 in every run, the value the M0b gate was set with (production uses 2).
       # Gate (spec R16, amended 2026-12-17): the full spike, reranker on, must pass with no OOM.

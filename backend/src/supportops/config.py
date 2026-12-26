@@ -150,12 +150,24 @@ class Settings(BaseSettings):
     login_failures_per_ip: int = Field(default=10, ge=1)
     login_failures_per_account: int = Field(default=20, ge=1)
 
+    # ---- M4 graph (spec 06: R4, R5, R12, R34) ----
+    # App role on the DIRECT (non-pooled) Neon host: LangGraph's checkpointer needs session-level
+    # connections. Unset = no graph runner, so chat answers 503 like a missing Groq key.
+    checkpoint_database_url: SecretStr | None = None
+    # How many past messages the graph passes to the model as history (R4).
+    chat_history_messages: int = Field(default=10, ge=2, le=50)
+    # Hard cap on model calls in one turn, classifier included (R12).
+    chat_max_llm_calls_per_turn: int = Field(default=4, ge=1, le=4)
+    # Reload polls (GET /conversations...) per client IP per minute (R34).
+    conversation_polls_per_ip_per_minute: int = Field(default=60, ge=1)
+
     @field_validator(
         "database_url",
         "app_database_url",
         "test_database_url",
         "test_app_database_url",
         "test_superuser_database_url",
+        "checkpoint_database_url",
         "jwt_secret",
         "ip_hash_secret",
         "seed_admin_password",

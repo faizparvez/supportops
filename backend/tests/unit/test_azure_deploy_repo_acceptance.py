@@ -20,6 +20,7 @@ COMPOSE_ENV_EXAMPLE = DEPLOY / "compose.env.example"
 R13_KEYS = {
     "APP_ENV",
     "APP_DATABASE_URL",
+    "CHECKPOINT_DATABASE_URL",  # spec 06: the graph runner's pool, same role, direct host
     "JWT_SECRET",
     "IP_HASH_SECRET",
     "GROQ_API_KEY",

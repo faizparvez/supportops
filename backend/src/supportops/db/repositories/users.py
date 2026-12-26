@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import CursorResult, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from supportops.db.models import User
+from supportops.db.models import Conversation, User
 
 
 async def get_user(session: AsyncSession, tenant_id: UUID, user_id: UUID) -> User | None:
@@ -51,6 +51,25 @@ async def recent_demo_signups(
         .where(User.tenant_id == tenant_id, User.ip_hash == ip_hash, User.created_at > since)
         .order_by(User.created_at.desc())
         .limit(limit)
+    )
+    return list((await session.execute(query)).scalars())
+
+
+async def expired_demo_conversation_ids(
+    session: AsyncSession, tenant_id: UUID, *, now: datetime
+) -> list[UUID]:
+    """Ids of the conversations of expired demo users, read before the users are deleted.
+
+    The graph's checkpoint tables sit outside RLS and don't cascade from users, so cleanup must
+    name these threads itself before the delete removes the link to them.
+    """
+    query = (
+        select(Conversation.id)
+        .join(
+            User,
+            (User.tenant_id == Conversation.tenant_id) & (User.id == Conversation.customer_id),
+        )
+        .where(Conversation.tenant_id == tenant_id, User.is_demo, User.expires_at < now)
     )
     return list((await session.execute(query)).scalars())
 

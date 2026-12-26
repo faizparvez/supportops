@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from support.api import api_client
 from support.counters import reset_rate_counters
+from support.graph import save_thread, thread_rows
 from support.settings import make_settings
 from support.tenants import insert_conversation, insert_message, set_tenant, snapshot
 from supportops.config import Settings
@@ -26,6 +27,7 @@ from supportops.db.repositories.users import create_demo_customer
 from supportops.db.session import tenant_session
 from supportops.demo import cleanup
 from supportops.demo.cleanup import cleanup_loop, purge_expired_demo_users, run_cleanup
+from supportops.graph.runner import GraphRunner
 from supportops.main import create_app
 from supportops.seed.data import PLANLOOM, VELOURA, SampleTenant
 
@@ -61,7 +63,10 @@ def all_rows(conn: psycopg.Connection) -> dict[UUID, str]:
 # sample customer, the other tenant and any order or item left behind)
 @pytest.mark.integration
 async def test_only_expired_demo_users_and_their_orders_go(
-    app_engine: AsyncEngine, seed_database: SeedDatabase, owner_conn: psycopg.Connection
+    graph_runner: GraphRunner,
+    app_engine: AsyncEngine,
+    seed_database: SeedDatabase,
+    owner_conn: psycopg.Connection,
 ) -> None:
     await seed_database()
     now = datetime.now(UTC)
@@ -76,10 +81,10 @@ async def test_only_expired_demo_users_and_their_orders_go(
     }
     assert expired <= all_rows(owner_conn).keys()
 
-    assert await purge_expired_demo_users(app_engine, now) == 2
+    assert await purge_expired_demo_users(app_engine, now, graph_runner) == 2
 
     assert all_rows(owner_conn) == before
-    assert await purge_expired_demo_users(app_engine, now) == 0
+    assert await purge_expired_demo_users(app_engine, now, graph_runner) == 0
 
 
 def add_conversation(conn: psycopg.Connection, tenant: SampleTenant, customer_id: UUID) -> UUID:
@@ -99,7 +104,10 @@ def add_conversation(conn: psycopg.Connection, tenant: SampleTenant, customer_id
 # Spec 04, AC3 (conversations and messages cascade from the user; the cleanup code is unchanged)
 @pytest.mark.integration
 async def test_expired_demo_customers_conversations_and_messages_go(
-    app_engine: AsyncEngine, seed_database: SeedDatabase, owner_conn: psycopg.Connection
+    graph_runner: GraphRunner,
+    app_engine: AsyncEngine,
+    seed_database: SeedDatabase,
+    owner_conn: psycopg.Connection,
 ) -> None:
     await seed_database()
     now = datetime.now(UTC)
@@ -114,7 +122,7 @@ async def test_expired_demo_customers_conversations_and_messages_go(
     before = all_rows(owner_conn)
     assert {kept, gone} <= before.keys()
 
-    assert await purge_expired_demo_users(app_engine, now) == 1
+    assert await purge_expired_demo_users(app_engine, now, graph_runner) == 1
 
     after = all_rows(owner_conn)
     assert kept in after
@@ -127,9 +135,102 @@ async def test_expired_demo_customers_conversations_and_messages_go(
     }
 
 
+# Spec 06, AC23 (checkpoints hold raw conversation text outside RLS, so they go with the user)
+@pytest.mark.integration
+async def test_expired_demo_customers_checkpoints_go_and_others_stay(
+    app_engine: AsyncEngine,
+    seed_database: SeedDatabase,
+    owner_conn: psycopg.Connection,
+    graph_runner: GraphRunner,
+) -> None:
+    await seed_database()
+    now = datetime.now(UTC)
+    active = await add_demo_customer(
+        app_engine, VELOURA, now=now, expires_at=now + timedelta(minutes=1)
+    )
+    expired = await add_demo_customer(
+        app_engine, VELOURA, now=now, expires_at=now - timedelta(seconds=1)
+    )
+    kept, gone = (
+        add_conversation(owner_conn, VELOURA, active),
+        add_conversation(owner_conn, VELOURA, expired),
+    )
+    for conversation_id in (kept, gone):
+        await save_thread(graph_runner, conversation_id)
+    kept_before = thread_rows(owner_conn, kept)
+    assert all(kept_before.values()) and all(thread_rows(owner_conn, gone).values())
+
+    assert await purge_expired_demo_users(app_engine, now, graph_runner) == 1
+
+    assert thread_rows(owner_conn, gone) == {
+        "checkpoints": 0,
+        "checkpoint_blobs": 0,
+        "checkpoint_writes": 0,
+    }
+    assert thread_rows(owner_conn, kept) == kept_before
+
+
+# Spec 06, AC23 (users go after their checkpoints, so a crash in between loses nothing)
+@pytest.mark.integration
+async def test_a_crash_after_the_checkpoints_are_deleted_is_finished_by_the_next_run(
+    app_engine: AsyncEngine,
+    seed_database: SeedDatabase,
+    owner_conn: psycopg.Connection,
+    graph_runner: GraphRunner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await seed_database()
+    now = datetime.now(UTC)
+    expired = await add_demo_customer(
+        app_engine, VELOURA, now=now, expires_at=now - timedelta(seconds=1)
+    )
+    conversation_id = add_conversation(owner_conn, VELOURA, expired)
+    await save_thread(graph_runner, conversation_id)
+    real = cleanup.delete_expired_demo_users
+
+    async def crash(session: Any, tenant_id: UUID, *, now: datetime) -> int:
+        if tenant_id != VELOURA.id:
+            return await real(session, tenant_id, now=now)
+        raise RuntimeError("forced crash after delete_threads")
+
+    monkeypatch.setattr(cleanup, "delete_expired_demo_users", crash)
+    with pytest.raises(RuntimeError, match="1 tenant"):
+        await purge_expired_demo_users(app_engine, now, graph_runner)
+    assert not any(thread_rows(owner_conn, conversation_id).values()), "checkpoints are gone"
+    assert expired in all_rows(owner_conn), "the user is still there to be found again"
+
+    monkeypatch.setattr(cleanup, "delete_expired_demo_users", real)
+    assert await purge_expired_demo_users(app_engine, now, graph_runner) == 1
+
+    assert expired not in all_rows(owner_conn)
+    assert not any(thread_rows(owner_conn, conversation_id).values())
+
+
+# Spec 06, AC23 (no runner means checkpoints can't be deleted, so no user is deleted either)
+@pytest.mark.integration
+async def test_without_a_runner_the_purge_is_skipped_with_a_warning(
+    app_engine: AsyncEngine,
+    seed_database: SeedDatabase,
+    owner_conn: psycopg.Connection,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    await seed_database()
+    now = datetime.now(UTC)
+    expired = await add_demo_customer(
+        app_engine, VELOURA, now=now, expires_at=now - timedelta(seconds=1)
+    )
+
+    with caplog.at_level(logging.WARNING, logger="supportops.demo.cleanup"):
+        assert await purge_expired_demo_users(app_engine, now, None) == 0
+
+    assert expired in all_rows(owner_conn)
+    assert "checkpoint" in caplog.text.lower()
+
+
 # CR1 (one tenant's failure is logged and the next tenant is still cleaned; the run still fails)
 @pytest.mark.integration
 async def test_a_failing_tenant_does_not_stop_the_others(
+    graph_runner: GraphRunner,
     app_engine: AsyncEngine,
     seed_database: SeedDatabase,
     owner_conn: psycopg.Connection,
@@ -156,7 +257,7 @@ async def test_a_failing_tenant_does_not_stop_the_others(
     monkeypatch.setattr(cleanup, "delete_expired_demo_users", first_tenant_fails)
 
     with pytest.raises(RuntimeError, match="1 tenant"):
-        await purge_expired_demo_users(app_engine, now)
+        await purge_expired_demo_users(app_engine, now, graph_runner)
 
     assert len(seen) == 2, "the second tenant was still tried"
     rows = all_rows(owner_conn)
@@ -169,14 +270,17 @@ async def test_a_failing_tenant_does_not_stop_the_others(
 # AC24, CI only (RLS could hide an orphan from the check above; a superuser sees every row)
 @pytest.mark.integration
 async def test_no_orphans_are_left(
-    app_engine: AsyncEngine, seed_database: SeedDatabase, superuser_engine: AsyncEngine
+    graph_runner: GraphRunner,
+    app_engine: AsyncEngine,
+    seed_database: SeedDatabase,
+    superuser_engine: AsyncEngine,
 ) -> None:
     await seed_database()
     now = datetime.now(UTC)
     for tenant in TENANTS:
         await add_demo_customer(app_engine, tenant, now=now, expires_at=now - timedelta(hours=1))
 
-    await purge_expired_demo_users(app_engine, now)
+    await purge_expired_demo_users(app_engine, now, graph_runner)
 
     async with superuser_engine.connect() as conn:
         orders = await conn.exec_driver_sql(
@@ -208,11 +312,11 @@ async def test_a_failed_run_is_logged_and_retried(
     failed, succeeded = asyncio.Event(), asyncio.Event()
     real = purge_expired_demo_users
 
-    async def fail_once(engine: AsyncEngine, now: datetime) -> int:
+    async def fail_once(engine: AsyncEngine, now: datetime, runner: GraphRunner | None) -> int:
         if not failed.is_set():
             failed.set()
             raise RuntimeError("forced failure")
-        deleted = await real(engine, now)
+        deleted = await real(engine, now, runner)
         succeeded.set()
         return deleted
 
@@ -259,7 +363,7 @@ async def test_a_hanging_run_blocks_neither_startup_nor_shutdown(
     events: list[str] = []
     started = asyncio.Event()
 
-    async def hang(_engine: object, _now: datetime) -> int:
+    async def hang(_engine: object, _now: datetime, _runner: object) -> int:
         started.set()
         try:
             await asyncio.sleep(60)
@@ -296,14 +400,14 @@ async def test_the_first_run_is_immediate_and_then_waits(
 ) -> None:
     runs: list[datetime] = []
 
-    async def record(_engine: object, now: datetime) -> int:
+    async def record(_engine: object, now: datetime, _runner: object) -> int:
         runs.append(now)
         return 3
 
     monkeypatch.setattr(cleanup, "purge_expired_demo_users", record)
     with caplog.at_level(logging.INFO, logger="supportops.demo.cleanup"):
         task = asyncio.create_task(
-            cleanup_loop(None, timedelta(hours=1))  # type: ignore[arg-type]
+            cleanup_loop(None, timedelta(hours=1), None)  # type: ignore[arg-type]
         )
         await asyncio.sleep(0.05)
         task.cancel()
@@ -349,7 +453,7 @@ async def test_one_run_prunes_windows_older_than_two_days(
     for window in (today, yesterday, old):
         add_counter(counters, window)
 
-    await run_cleanup(app_engine, now)
+    await run_cleanup(app_engine, now, None)
 
     assert counter_windows(counters) == {today, yesterday}
 
@@ -365,12 +469,12 @@ async def test_a_failing_purge_does_not_stop_the_prune(
     now = datetime(2026, 12, 22, 10, tzinfo=UTC)
     add_counter(counters, now - timedelta(days=3))
 
-    async def fail(_engine: object, _now: datetime) -> int:
+    async def fail(_engine: object, _now: datetime, _runner: object) -> int:
         raise RuntimeError("forced purge failure")
 
     monkeypatch.setattr(cleanup, "purge_expired_demo_users", fail)
 
-    await run_cleanup(app_engine, now)
+    await run_cleanup(app_engine, now, None)
 
     assert counter_windows(counters) == set()
     assert "forced purge failure" in caplog.text
@@ -380,6 +484,7 @@ async def test_a_failing_purge_does_not_stop_the_prune(
 @pytest.mark.integration
 async def test_a_failing_prune_does_not_stop_the_purge(
     app_engine: AsyncEngine,
+    graph_runner: GraphRunner,
     seed_database: SeedDatabase,
     owner_conn: psycopg.Connection,
     monkeypatch: pytest.MonkeyPatch,
@@ -396,7 +501,7 @@ async def test_a_failing_prune_does_not_stop_the_purge(
 
     monkeypatch.setattr(cleanup, "prune", fail)
 
-    await run_cleanup(app_engine, now)
+    await run_cleanup(app_engine, now, graph_runner)
 
     assert expired not in all_rows(owner_conn)
     assert "forced prune failure" in caplog.text

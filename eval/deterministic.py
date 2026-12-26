@@ -37,6 +37,7 @@ from supportops.config import Settings, get_settings
 from supportops.db.engine import build_engine
 from supportops.db.models import Chunk, Document
 from supportops.db.session import tenant_session
+from supportops.graph.runner import setup_checkpoints
 from supportops.jobs.worker import Worker
 from supportops.retrieval.embedder import INDEX_MODEL_ID
 from supportops.retrieval.models import ModelCache
@@ -222,6 +223,9 @@ async def run_deterministic(settings: Settings) -> EvalResult:
     alembic = Config(str(ALEMBIC_INI))
     await asyncio.to_thread(command.downgrade, alembic, "base")
     await asyncio.to_thread(command.upgrade, alembic, "head")
+    # LangGraph's tables come from its own setup(), not Alembic, so `downgrade base` leaves them
+    # (and any rows) behind: create them if missing and empty them.
+    await setup_checkpoints(owner_url, truncate=True)
 
     owner = build_engine(owner_url)
     app = build_engine(app_url)

@@ -14,12 +14,14 @@ from fastapi import FastAPI
 from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from support.graph import graph_runner  # noqa: F401 - a fixture, shared by every test module
 from support.leaks import LeakCounter
 from support.settings import TEST_IP_HASH_SECRET, TEST_JWT_SECRET, make_settings
 from support.tenants import TwoTenants, add_job_bait, empty_database, insert_two_tenants
 from supportops.config import Settings, get_settings
 from supportops.db.engine import build_engine, to_libpq_url
 from supportops.eventloop import selector_loop
+from supportops.graph.runner import setup_checkpoints
 from supportops.seed.seeder import seed
 
 # Point the whole process (app code + Alembic env.py) at the TEST database before anything
@@ -30,6 +32,7 @@ _from_env = Settings()
 for _name, _url in (
     ("DATABASE_URL", _from_env.test_database_url),
     ("APP_DATABASE_URL", _from_env.test_app_database_url),
+    ("CHECKPOINT_DATABASE_URL", _from_env.test_app_database_url),
 ):
     os.environ[_name] = _url.get_secret_value() if _url else ""
 os.environ["JWT_SECRET"] = TEST_JWT_SECRET
@@ -103,6 +106,8 @@ def migrated(database_url: SecretStr, alembic_config: Config) -> None:
     Once per module, not per session, because the migration tests take the schema down.
     """
     command.upgrade(alembic_config, "head")
+    # LangGraph's tables are created by its own setup(), not by Alembic (ADR-0026).
+    asyncio.run(setup_checkpoints(database_url.get_secret_value()), loop_factory=selector_loop)
 
 
 @pytest.fixture(scope="module")

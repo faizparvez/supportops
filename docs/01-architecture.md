@@ -168,6 +168,14 @@ flowchart TD
     OG[output_guard] --> END([stream to client])
 ```
 
+**Build phases (spec 06).** The diagram is the target. It is built in phases, and `graph/builder.py` (`build_graph(phase)`) wires only what exists:
+
+- **Phase A (built):** `START → rag_answer → END`. The M3 answer logic moved into a node without changes (`chat/handler.py: answer_from_documents`). No `input_guard` or `output_guard` yet: they arrive with M6, and the nodes that save a reply already return their text so the guards can wrap them later.
+- **Phase B:** `classify_intent` and its routes, the order tools, `escalate`, and `fixed_reply` for the `other` intent. A `human` intent (the customer asks for a person) routes to `escalate` like `complaint`. The refund route goes to a fixed `refund_fallback` reply until phase C.
+- **Phase C:** the refund path and the approval gate.
+
+All phases are run by `graph/runner.py` (ADR-0026), the only module that touches the checkpointer.
+
 Same as ADR-0011, plus one explicit edge: `collect_details` can end the turn to ask the customer for a missing field (order number, reason). The next user message re-enters the graph and the classifier keeps the `refund` intent while `pending_action` is set.
 
 ### 3.2 State

@@ -121,6 +121,12 @@ async def probe_delete_expired_demo_users(
     return set()  # deletions show up in the snapshot
 
 
+async def probe_expired_demo_conversation_ids(
+    session: AsyncSession, world: TwoTenants, tenant_id: UUID
+) -> set[UUID]:
+    return set(await users.expired_demo_conversation_ids(session, tenant_id, now=world.now))
+
+
 async def probe_list_orders(session: AsyncSession, world: TwoTenants, tenant_id: UUID) -> set[UUID]:
     orders = await orders_module().list_orders(session, tenant_id, world.b1.id)
     return {row.id for order in orders for row in (order, *order.items)}
@@ -387,6 +393,7 @@ PROBES: dict[str, Probe] = {
     "users.create_demo_customer": probe_create_demo_customer,
     "users.recent_demo_signups": probe_recent_demo_signups,
     "users.delete_expired_demo_users": probe_delete_expired_demo_users,
+    "users.expired_demo_conversation_ids": probe_expired_demo_conversation_ids,
     "orders.list_orders": probe_list_orders,
     "orders.copy_orders": probe_copy_orders,
     "documents.create_document": probe_create_document,

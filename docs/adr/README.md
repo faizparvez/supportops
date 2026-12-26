@@ -29,6 +29,7 @@ Each significant technical decision is recorded here using [`0000-template.md`](
 | [0023](0023-deployment-render-oracle.md) | Render free primary, Oracle Always Free fallback | Host decision superseded by 0025 (health contract and image rules still apply) |
 | [0024](0024-same-origin-spa-lax-cookie.md) | Same-origin SPA, `SameSite=Lax` cookie, session-bound CSRF token | Accepted (supersedes 0012's cookie section) |
 | [0025](0025-azure-vm-host.md) | Azure VM host, deployed by SHA over a forced-command SSH key | Accepted (supersedes 0023's host decision) |
+| [0026](0026-graph-runtime-and-checkpointer.md) | Graph runtime: separate checkpoint pool, owner-role setup, `context` not state, own tool executor, per-turn call cap | Accepted (refines 0011) |
 
 "Default" means the ADR rests on an open question the author hasn't answered yet. It is revisited if the answer differs.
 

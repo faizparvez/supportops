@@ -1,7 +1,7 @@
 """Calling the API in tests: an https client, signed-in sessions and CSRF headers."""
 
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
@@ -14,6 +14,7 @@ from supportops.auth.cookies import SESSION_COOKIE
 from supportops.auth.tokens import create_session_token
 from supportops.config import Settings
 from supportops.db.models import User
+from supportops.graph.runner import open_graph_runner
 
 
 @asynccontextmanager
@@ -24,7 +25,16 @@ async def api_client(
     transport = ASGITransport(
         app=app, client=(client_ip, 50000), raise_app_exceptions=raise_app_exceptions
     )
-    async with AsyncClient(transport=transport, base_url="https://test") as client:
+    async with AsyncExitStack() as stack:
+        # httpx doesn't run the app's lifespan, which is where production opens the graph
+        # runner. An app with fake chat services and no runner of its own gets one here, on this
+        # test's loop and closed with the client, so chat tests need no runner plumbing.
+        if app.state.chat_services is not None and app.state.graph_runner is None:
+            runner = await stack.enter_async_context(open_graph_runner(app.state.settings))
+            app.state.graph_runner = runner
+        client = await stack.enter_async_context(
+            AsyncClient(transport=transport, base_url="https://test")
+        )
         yield client
 
 

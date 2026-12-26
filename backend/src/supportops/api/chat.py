@@ -34,6 +34,7 @@ from supportops.db.repositories.conversations import count_conversations, create
 from supportops.db.repositories.tenants import get_tenant
 from supportops.db.session import tenant_session
 from supportops.demo.client_ip import hashed_client_ip
+from supportops.graph.runner import GraphRunner
 from supportops.llm.budget import chain_has_room, seconds_until_next_utc_day
 from supportops.llm.pools import max_call_tokens
 from supportops.ratelimit.limits import LimitReached, count_chat_message
@@ -62,6 +63,15 @@ def get_chat_services(request: Request) -> ChatServices:
 
 
 Services = Annotated[ChatServices, Depends(get_chat_services)]
+
+
+def get_graph_runner(request: Request) -> GraphRunner | None:
+    """The app's graph runner, or None when CHECKPOINT_DATABASE_URL isn't set."""
+    runner: GraphRunner | None = request.app.state.graph_runner
+    return runner
+
+
+Runner = Annotated[GraphRunner | None, Depends(get_graph_runner)]
 
 
 class ConversationStarted(BaseModel):
@@ -120,6 +130,7 @@ async def send_message(
     engine: Engine,
     settings: AppSettings,
     services: Services,
+    runner: Runner,
     clock: Now,
 ) -> EventSourceResponse:
     """Answer one customer message as a Server-Sent Events stream (R39-R42).
@@ -172,8 +183,11 @@ async def send_message(
     if settings.groq_api_key is None:
         _log_missing_key()
         raise HTTPException(status_code=503, detail="Chat is not configured")
+    if runner is None:
+        raise HTTPException(status_code=503, detail="Chat is not configured")
 
     events = _stream(
+        runner,
         conversation,
         principal,
         body.content,
@@ -194,6 +208,7 @@ async def send_message(
 
 
 async def _stream(
+    runner: GraphRunner,
     conversation: OwnedConversation,
     principal: Principal,
     content: str,
@@ -206,22 +221,25 @@ async def _stream(
     services: ChatServices,
     clock: Clock,
 ) -> AsyncIterator[ServerSentEvent]:
-    """The turn's events as SSE. The handler is imported here, on the first turn, so
+    """The turn's events as SSE. The graph's types are imported here, on the first turn, so
     `import supportops.main` never loads LangChain (R14)."""
-    from supportops.chat.handler import TurnRequest, answer_turn
+    from supportops.graph.context import CallCounter, TurnContext
+    from supportops.graph.runner import TurnInput
 
-    turn = TurnRequest(
+    context = TurnContext(
         conversation=conversation,
+        engine=engine,
+        settings=settings,
+        services=services,
+        clock=clock,
         principal=principal,
-        content=content,
-        started=started,
         tenant_name=tenant_name,
         tenant_settings=tenant_settings,
+        started=started,
+        calls=CallCounter(settings.chat_max_llm_calls_per_turn),
     )
     try:
-        async for event in answer_turn(
-            turn, engine=engine, settings=settings, services=services, clock=clock
-        ):
+        async for event in runner.run_turn(conversation, TurnInput(content=content), context):
             yield to_sse(event)
     except asyncio.CancelledError:
         # The client went away; the handler's shielded cleanup has released the budget (R42).

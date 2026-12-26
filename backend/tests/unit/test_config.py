@@ -72,12 +72,18 @@ M3_VARS = (
     "LOGIN_FAILURES_PER_IP",
     "LOGIN_FAILURES_PER_ACCOUNT",
 )
+M4_VARS = (
+    "CHECKPOINT_DATABASE_URL",
+    "CHAT_HISTORY_MESSAGES",
+    "CHAT_MAX_LLM_CALLS_PER_TURN",
+    "CONVERSATION_POLLS_PER_IP_PER_MINUTE",
+)
 SECRETS = {"jwt_secret": TEST_JWT_SECRET, "ip_hash_secret": TEST_IP_HASH_SECRET}
 
 
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in (*SPIKE_VARS, *M1_VARS, *M2_VARS, *M3_VARS, "GIT_SHA"):
+    for name in (*SPIKE_VARS, *M1_VARS, *M2_VARS, *M3_VARS, *M4_VARS, "GIT_SHA"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -635,3 +641,76 @@ def test_env_example_names_where_the_provider_limits_come_from() -> None:
 
     for source in ("console.groq.com", "AI Studio", "our own cap"):
         assert source in text
+
+
+# ---------- M4 graph settings (spec 06: R4, R5, R12, R34) ----------
+
+
+def test_checkpoint_url_blank_means_not_configured(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CHECKPOINT_DATABASE_URL", "")
+
+    assert bare_settings().checkpoint_database_url is None
+
+
+@pytest.mark.parametrize("scheme", ["postgresql+psycopg", "postgresql"])
+def test_checkpoint_url_accepts_both_schemes(monkeypatch: pytest.MonkeyPatch, scheme: str) -> None:
+    monkeypatch.setenv("CHECKPOINT_DATABASE_URL", f"{scheme}://u:canary@host/db")
+
+    url = bare_settings().checkpoint_database_url
+
+    assert url is not None
+    assert url.get_secret_value().startswith(f"{scheme}://")
+    assert "canary" not in repr(bare_settings())
+
+
+def test_m4_defaults() -> None:
+    settings = bare_settings()
+
+    assert settings.checkpoint_database_url is None
+    assert settings.chat_history_messages == 10
+    assert settings.chat_max_llm_calls_per_turn == 4
+    assert settings.conversation_polls_per_ip_per_minute == 60
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("CHAT_HISTORY_MESSAGES", "1"),
+        ("CHAT_HISTORY_MESSAGES", "51"),
+        ("CHAT_MAX_LLM_CALLS_PER_TURN", "0"),
+        ("CHAT_MAX_LLM_CALLS_PER_TURN", "5"),
+        ("CONVERSATION_POLLS_PER_IP_PER_MINUTE", "0"),
+    ],
+)
+def test_m4_bounds_are_enforced(monkeypatch: pytest.MonkeyPatch, name: str, value: str) -> None:
+    monkeypatch.setenv(name, value)
+
+    with pytest.raises(ValidationError, match=name.lower()):
+        bare_settings()
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("CHAT_HISTORY_MESSAGES", "2"),
+        ("CHAT_HISTORY_MESSAGES", "50"),
+        ("CHAT_MAX_LLM_CALLS_PER_TURN", "4"),
+    ],
+)
+def test_m4_bounds_accept_the_edges(monkeypatch: pytest.MonkeyPatch, name: str, value: str) -> None:
+    monkeypatch.setenv(name, value)
+
+    assert bare_settings() is not None
+
+
+@pytest.mark.parametrize("name", M4_VARS)
+def test_m4_variable_documented_in_env_example(name: str) -> None:
+    text = (REPO_ROOT / ".env.example").read_text(encoding="utf-8")
+
+    assert f"\n{name}=" in text
+
+
+def test_checkpoint_url_documented_in_app_env_example() -> None:
+    text = (REPO_ROOT / "deploy" / "app.env.example").read_text(encoding="utf-8")
+
+    assert "\nCHECKPOINT_DATABASE_URL=" in text
