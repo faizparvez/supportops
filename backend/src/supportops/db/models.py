@@ -1,5 +1,6 @@
 """SQLAlchemy models: M1's four tables (spec 02), M2's ingestion tables (spec 03) and M3's
-conversations, messages, LLM calls and rate counters (spec 04), plus tickets, tool calls, refunds and approvals (spec 06).
+conversations, messages, LLM calls and rate counters (spec 04), plus tickets, tool calls,
+refunds and approvals (spec 06).
 
 The migration is the source of truth for RLS and grants, which models can't express.
 """
