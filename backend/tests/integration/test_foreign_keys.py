@@ -15,6 +15,8 @@ from support.tenants import (
     insert_llm_call,
     insert_message,
     insert_order,
+    insert_ticket,
+    insert_tool_call,
     set_tenant,
 )
 
@@ -153,4 +155,69 @@ def test_llm_call_for_another_tenants_conversation_is_refused(
             llm_call_id=uuid4(),
             tenant_id=world.a.id,
             conversation_id=world.b.conversation.id,
+        )
+
+
+# Spec 06, AC11 (a valid tenant A ticket, except that its conversation is tenant B's)
+def test_ticket_for_another_tenants_conversation_is_refused(
+    owner_conn: psycopg.Connection, two_tenants_with_job_bait: TwoTenants
+) -> None:
+    world = two_tenants_with_job_bait
+    with pytest.raises(errors.ForeignKeyViolation), owner_conn.transaction():
+        set_tenant(owner_conn, world.a.id)
+        insert_ticket(
+            owner_conn,
+            ticket_id=uuid4(),
+            tenant_id=world.a.id,
+            conversation_id=world.b.conversation.id,
+            customer_id=world.a1.id,
+            category="human_request",
+        )
+
+
+# Spec 06, AC11 (a valid tenant A ticket, except that its customer is tenant B's)
+def test_ticket_for_another_tenants_customer_is_refused(
+    owner_conn: psycopg.Connection, two_tenants_with_job_bait: TwoTenants
+) -> None:
+    world = two_tenants_with_job_bait
+    with pytest.raises(errors.ForeignKeyViolation), owner_conn.transaction():
+        set_tenant(owner_conn, world.a.id)
+        insert_ticket(
+            owner_conn,
+            ticket_id=uuid4(),
+            tenant_id=world.a.id,
+            conversation_id=world.a.conversation.id,
+            customer_id=world.b1.id,
+            category="human_request",
+        )
+
+
+# Spec 06, AC11 (a valid tenant A tool call, except that its conversation is tenant B's)
+def test_tool_call_for_another_tenants_conversation_is_refused(
+    owner_conn: psycopg.Connection, two_tenants_with_job_bait: TwoTenants
+) -> None:
+    world = two_tenants_with_job_bait
+    with pytest.raises(errors.ForeignKeyViolation), owner_conn.transaction():
+        set_tenant(owner_conn, world.a.id)
+        insert_tool_call(
+            owner_conn,
+            tool_call_id=uuid4(),
+            tenant_id=world.a.id,
+            conversation_id=world.b.conversation.id,
+        )
+
+
+# Spec 06, R9: one ticket per (conversation, category), so a replayed node cannot duplicate it
+def test_second_ticket_of_the_same_category_in_a_conversation_is_refused(
+    owner_conn: psycopg.Connection, two_tenants_with_job_bait: TwoTenants
+) -> None:
+    world = two_tenants_with_job_bait
+    with pytest.raises(errors.UniqueViolation), owner_conn.transaction():
+        set_tenant(owner_conn, world.a.id)
+        insert_ticket(
+            owner_conn,
+            ticket_id=uuid4(),
+            tenant_id=world.a.id,
+            conversation_id=world.a.conversation.id,
+            customer_id=world.a1.id,
         )

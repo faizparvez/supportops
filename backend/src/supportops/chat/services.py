@@ -23,6 +23,9 @@ class ChatServices:
     models: ModelCache
     answer_chain: Callable[[], "AnswerChain"]
     pools: Callable[[], list[Pool]]
+    # The graph's other chains. None until the test support or `build_chat_services` fills them,
+    # so constructors written before the graph still work.
+    agent_chain: Callable[[], "AnswerChain"] | None = None
 
 
 def build_chat_services(settings: Settings, models: ModelCache) -> ChatServices:
@@ -34,8 +37,15 @@ def build_chat_services(settings: Settings, models: ModelCache) -> ChatServices:
 
         return get_model("answer", settings)
 
+    @cache
+    def agent_chain() -> "AnswerChain":
+        from supportops.llm.factory import get_model
+
+        return get_model("order_agent", settings)
+
     return ChatServices(
         models=models,
         answer_chain=answer_chain,
         pools=lambda: answer_pools(settings),
+        agent_chain=agent_chain,
     )

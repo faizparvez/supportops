@@ -1,4 +1,5 @@
 """What a chat turn sends to the client, as typed events and their SSE form (spec 04, R41).
+Spec 06 adds tool calls, awaiting approval and the `unavailable` error.
 
 No LangChain imports: the route maps events to SSE without loading the model stack.
 """
@@ -11,13 +12,19 @@ from uuid import UUID
 from sse_starlette import ServerSentEvent
 
 AbstainReason = Literal["no_chunks", "low_score", "citation_check"]
-ErrorCode = Literal["budget_exhausted", "provider_error", "internal"]
+ErrorCode = Literal["budget_exhausted", "provider_error", "internal", "unavailable"]
+ToolName = Literal[
+    "lookup_order", "list_orders", "create_ticket", "request_refund", "execute_mock_refund"
+]
 
 # Fixed texts: exception details go only to the server log, never to the client.
 ERROR_MESSAGES: dict[str, str] = {
     "budget_exhausted": "The demo's daily AI budget is used up; try again tomorrow.",
     "provider_error": "The assistant is unavailable right now. Please try again.",
     "internal": "Something went wrong. Please try again.",
+    "unavailable": (
+        "The assistant is temporarily unavailable. Please try again, or ask for a person."
+    ),
 }
 
 
@@ -63,18 +70,42 @@ class DoneEvent:
 
 
 @dataclass(frozen=True)
+class ToolCallEvent:
+    """A tool ran. Only its name and outcome go to the client, never its arguments or result."""
+
+    name: ToolName
+    status: Literal["ok", "error", "refused"]
+
+
+@dataclass(frozen=True)
+class AwaitingApprovalEvent:
+    """The refund is waiting for an admin; the turn ends here and the client stops streaming."""
+
+
+@dataclass(frozen=True)
 class ErrorEvent:
     code: ErrorCode
     message: str
 
 
-ChatEvent = TokenEvent | CitationEvent | ReplaceEvent | SuggestionsEvent | DoneEvent | ErrorEvent
+ChatEvent = (
+    TokenEvent
+    | CitationEvent
+    | ReplaceEvent
+    | SuggestionsEvent
+    | ToolCallEvent
+    | AwaitingApprovalEvent
+    | DoneEvent
+    | ErrorEvent
+)
 
 _NAMES: dict[type, str] = {
     TokenEvent: "token",
     CitationEvent: "citation",
     ReplaceEvent: "replace",
     SuggestionsEvent: "suggestions",
+    ToolCallEvent: "tool_call",
+    AwaitingApprovalEvent: "awaiting_approval",
     DoneEvent: "done",
     ErrorEvent: "error",
 }

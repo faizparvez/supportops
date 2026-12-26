@@ -1,7 +1,8 @@
 """RLS alone, with no application code: raw SQL as the app role.
 
 M1: AC4, AC10, R6, R7. Spec 03 adds documents, chunks and jobs (AC2, AC3) through TENANT_TABLES.
-Spec 04 adds conversations, messages and llm_calls (AC1, AC2) the same way.
+Spec 04 adds conversations, messages and llm_calls (AC1, AC2) the same way, and spec 06 adds
+tickets and tool_calls (AC11).
 """
 
 from uuid import uuid4
@@ -22,6 +23,8 @@ from support.tenants import (
     insert_llm_call,
     insert_message,
     insert_order,
+    insert_ticket,
+    insert_tool_call,
     set_tenant,
 )
 
@@ -82,6 +85,22 @@ def insert_for_b(conn: psycopg.Connection, world: TwoTenants, table: str) -> Non
         insert_llm_call(
             conn,
             llm_call_id=uuid4(),
+            tenant_id=world.b.id,
+            conversation_id=world.b.conversation.id,
+        )
+    elif table == "tickets":
+        insert_ticket(
+            conn,
+            ticket_id=uuid4(),
+            tenant_id=world.b.id,
+            conversation_id=world.b.conversation.id,
+            customer_id=world.b1.id,
+            category="human_request",
+        )
+    elif table == "tool_calls":
+        insert_tool_call(
+            conn,
+            tool_call_id=uuid4(),
             tenant_id=world.b.id,
             conversation_id=world.b.conversation.id,
         )

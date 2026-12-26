@@ -1,5 +1,6 @@
 """SQLAlchemy models: M1's four tables (spec 02), M2's ingestion tables (spec 03) and M3's
-conversations, messages, LLM calls and rate counters (spec 04).
+conversations, messages, LLM calls and rate counters (spec 04), and tickets and tool calls
+(spec 06).
 
 The migration is the source of truth for RLS and grants, which models can't express.
 """
@@ -357,7 +358,9 @@ class LlmCall(Base):
             ondelete="SET NULL (conversation_id)",
         ),
         CheckConstraint("status IN ('ok', 'error', 'refused')", name="status"),
-        CheckConstraint("role IN ('answer')", name="role"),
+        CheckConstraint(
+            "role IN ('answer', 'classifier', 'order_agent', 'collect_details')", name="role"
+        ),
         CheckConstraint("prompt_tokens >= 0", name="prompt_tokens"),
         CheckConstraint("completion_tokens >= 0", name="completion_tokens"),
         Index("ix_llm_calls_tenant_created", "tenant_id", "created_at"),
@@ -392,7 +395,7 @@ class RateCounter(Base):
     __table_args__ = (
         CheckConstraint(
             "scope IN ('llm_model_day', 'chat_ip_hour', 'chat_ip_day', 'login_ip',"
-            " 'login_account')",
+            " 'login_account', 'conversation_poll_ip_minute')",
             name="scope",
         ),
         CheckConstraint("count >= 0", name="count"),
@@ -409,3 +412,84 @@ class RateCounter(Base):
     tokens_reserved: Mapped[int] = mapped_column(BigInteger, server_default=text("0"), default=0)
     tokens_used: Mapped[int] = mapped_column(BigInteger, server_default=text("0"), default=0)
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class Ticket(Base):
+    """A human-follow-up request: complaint, "let me talk to a person" or a refund fallback (R9).
+
+    One per (conversation, category), so a node that runs twice after a resume cannot file two.
+    """
+
+    __tablename__ = "tickets"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "conversation_id"],
+            ["conversations.tenant_id", "conversations.id"],
+            name="fk_tickets_conversation",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "customer_id"],
+            ["users.tenant_id", "users.id"],
+            name="fk_tickets_customer",
+            ondelete="CASCADE",
+        ),
+        CheckConstraint(
+            "category IN ('complaint', 'human_request', 'refund_request')", name="category"
+        ),
+        CheckConstraint("char_length(summary) <= 500", name="summary_length"),
+        CheckConstraint("status IN ('open', 'closed')", name="status"),
+        UniqueConstraint(
+            "tenant_id", "conversation_id", "category", name="uq_tickets_conversation_category"
+        ),
+        UniqueConstraint("tenant_id", "id", name="uq_tickets_tenant_id_id"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    tenant_id: Mapped[UUID] = mapped_column(ForeignKey("tenants.id", name="fk_tickets_tenant"))
+    conversation_id: Mapped[UUID]
+    customer_id: Mapped[UUID]
+    category: Mapped[str]
+    summary: Mapped[str]
+    transcript: Mapped[str]
+    status: Mapped[str] = mapped_column(server_default=text("'open'"), default="open")
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class ToolCall(Base):
+    """One tool the graph ran: name, arguments, short result and outcome. The admin audit log."""
+
+    __tablename__ = "tool_calls"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "conversation_id"],
+            ["conversations.tenant_id", "conversations.id"],
+            name="fk_tool_calls_conversation",
+            ondelete="CASCADE",
+        ),
+        CheckConstraint(
+            "tool_name IN ('lookup_order', 'list_orders', 'create_ticket', 'request_refund',"
+            " 'execute_mock_refund')",
+            name="tool_name",
+        ),
+        CheckConstraint("jsonb_typeof(args) = 'object'", name="args_object"),
+        CheckConstraint("char_length(result_summary) <= 500", name="result_summary_length"),
+        CheckConstraint("status IN ('ok', 'error', 'refused')", name="status"),
+        CheckConstraint("latency_ms >= 0", name="latency_ms"),
+        Index(
+            "ix_tool_calls_tenant_conversation_created",
+            "tenant_id",
+            "conversation_id",
+            "created_at",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    tenant_id: Mapped[UUID] = mapped_column(ForeignKey("tenants.id", name="fk_tool_calls_tenant"))
+    conversation_id: Mapped[UUID]
+    tool_name: Mapped[str]
+    args: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    result_summary: Mapped[str]
+    status: Mapped[str]
+    latency_ms: Mapped[int]
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())

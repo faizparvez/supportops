@@ -21,6 +21,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# The `llm_calls.role` values (the CHECK widened in migration 0005): which job a call did.
+LlmRole = Literal["answer", "classifier", "order_agent", "collect_details"]
+
 
 class PoolFull(Exception):
     """This model's pool has no room: raised before any request, so the chain moves on."""
@@ -59,7 +62,7 @@ class LlmCallTracker:
         *,
         tenant_id: UUID,
         conversation_id: UUID | None,
-        role: str,
+        role: LlmRole,
         estimate_tokens: int,
         clock: Callable[[], datetime],
         chain: Sequence[Pool],

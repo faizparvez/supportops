@@ -9,6 +9,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessageChunk, BaseMessage
 from langchain_core.messages.ai import UsageMetadata
 from langchain_core.outputs import ChatGenerationChunk, ChatResult
+from langchain_core.runnables import Runnable, RunnableConfig
 from pydantic import Field
 
 
@@ -92,6 +93,53 @@ class ScriptedChatModel(BaseChatModel):
                 self.sent.set()
         if self.usage is not None:
             yield ChatGenerationChunk(message=AIMessageChunk(content="", usage_metadata=self.usage))
+
+
+class ScriptedRunnable(Runnable[Any, Any]):
+    """A non-streaming slot for the chain: returns one ready result, raises, or hangs on cue.
+
+    Structured-output slots return `{"raw": AIMessage, "parsed": ..., "parsing_error": ...}`, so
+    a test builds exactly the truncated or unparsed shapes LangChain would hand back.
+    `started` is set when the call begins, so a test can cancel it mid-flight.
+    """
+
+    def __init__(
+        self,
+        result: Any = None,
+        *,
+        error: Exception | None = None,
+        hang: bool = False,
+        started: asyncio.Event | None = None,
+    ) -> None:
+        self.result, self.error, self.hang, self.started = result, error, hang, started
+        self.calls = 0
+
+    def invoke(self, input: Any, config: RunnableConfig | None = None, **kwargs: Any) -> Any:
+        raise NotImplementedError("async only")
+
+    async def ainvoke(self, input: Any, config: RunnableConfig | None = None, **kwargs: Any) -> Any:
+        self.calls += 1
+        if self.started is not None:
+            self.started.set()
+        if self.error is not None:
+            raise self.error
+        if self.hang:
+            await asyncio.sleep(3600)
+        return self.result
+
+
+def structured_result(
+    parsed: Any, *, finish_reason: str = "stop", tokens: tuple[int, int] = (100, 20)
+) -> dict[str, Any]:
+    """What `with_structured_output(..., include_raw=True)` returns."""
+    from langchain_core.messages import AIMessage
+
+    raw = AIMessage(
+        content="{}",
+        usage_metadata=usage(*tokens),
+        response_metadata={"finish_reason": finish_reason},
+    )
+    return {"raw": raw, "parsed": parsed, "parsing_error": None}
 
 
 def usage(prompt: int, completion: int) -> UsageMetadata:

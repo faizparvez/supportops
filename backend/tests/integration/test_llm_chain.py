@@ -10,11 +10,17 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from support.counters import read_counter
-from support.llms import RateLimitLikeError, ScriptedChatModel, llm_call_rows
+from support.llms import (
+    RateLimitLikeError,
+    ScriptedChatModel,
+    ScriptedRunnable,
+    llm_call_rows,
+    structured_result,
+)
 from support.tenants import TwoTenants
 from supportops.llm import budget
 from supportops.llm.budget import reserve
-from supportops.llm.factory import build_chain, stream_answer
+from supportops.llm.factory import build_chain, invoke_model, stream_answer
 from supportops.llm.pools import Pool
 from supportops.llm.tracker import LlmCallTracker, ProviderError
 
@@ -197,5 +203,82 @@ async def test_a_database_error_while_reserving_is_a_provider_error_not_a_full_b
         await run(p, m, tracker(app_engine, two_tenants, p))
 
     assert [model.calls for model in m] == [0, 0, 0, 0]
+    [row] = new_rows(owner_conn, two_tenants)
+    assert row["status"] == "error"
+
+
+# ---------- E4: a truncated or unparsed structured result falls through (spec 06, R12, AC9) ----
+
+
+class Verdict:
+    """Stands in for a parsed classifier schema."""
+
+
+def structured_chain(
+    p: list[Pool], results: list[dict[str, object]]
+) -> tuple[object, list[ScriptedRunnable]]:
+    slots = [ScriptedRunnable(result) for result in results]
+    return build_chain(list(zip(p, slots, strict=False))), slots
+
+
+async def assert_second_slot_answered(
+    app_engine: AsyncEngine,
+    owner_conn: psycopg.Connection,
+    world: TwoTenants,
+    p: list[Pool],
+    results: list[dict[str, object]],
+) -> None:
+    chain, slots = structured_chain(p, results)
+    answer = results[1]
+
+    result = await invoke_model(chain, MESSAGES, tracker(app_engine, world, p))  # type: ignore[arg-type]
+
+    assert result is answer
+    assert [slot.calls for slot in slots] == [1, 1]
+    # Both slots spent real tokens, so both are settled; nothing is left reserved.
+    first = read_counter(owner_conn, scope="llm_model_day", key=p[0].key, window=TODAY)
+    second = read_counter(owner_conn, scope="llm_model_day", key=p[1].key, window=TODAY)
+    assert first is not None and second is not None
+    assert (first.tokens_reserved, first.tokens_used) == (0, 130)
+    assert (second.tokens_reserved, second.tokens_used) == (0, 120)
+    [row] = new_rows(owner_conn, world)
+    assert (row["model"], row["fallback_used"], row["status"]) == ("groq-model-2", True, "ok")
+
+
+# E4: the JSON was cut off by the output cap
+async def test_a_truncated_structured_result_falls_through_to_the_next_model(
+    app_engine: AsyncEngine, owner_conn: psycopg.Connection, two_tenants: TwoTenants
+) -> None:
+    results = [
+        structured_result(None, finish_reason="length", tokens=(100, 30)),
+        structured_result(Verdict()),
+    ]
+    await assert_second_slot_answered(app_engine, owner_conn, two_tenants, pools(), results)
+
+
+# E4: the provider answered but the schema did not parse
+async def test_an_unparsed_structured_result_falls_through_to_the_next_model(
+    app_engine: AsyncEngine, owner_conn: psycopg.Connection, two_tenants: TwoTenants
+) -> None:
+    broken = structured_result(None, tokens=(100, 30))
+    broken["parsing_error"] = ValueError("not valid JSON")
+    await assert_second_slot_answered(
+        app_engine, owner_conn, two_tenants, pools(), [broken, structured_result(Verdict())]
+    )
+
+
+# E4: an exhausted chain is an ordinary provider error (the "unavailable" path)
+async def test_every_slot_truncated_is_a_provider_error(
+    app_engine: AsyncEngine, owner_conn: psycopg.Connection, two_tenants: TwoTenants
+) -> None:
+    p = pools()
+    results = [structured_result(None, finish_reason="length") for _ in p]
+    chain, slots = structured_chain(p, results)
+
+    with pytest.raises(ProviderError):
+        await invoke_model(chain, MESSAGES, tracker(app_engine, two_tenants, p))  # type: ignore[arg-type]
+
+    assert [slot.calls for slot in slots] == [1, 1, 1, 1]
+    assert [reserved(owner_conn, pool) for pool in p] == [0, 0, 0, 0]
     [row] = new_rows(owner_conn, two_tenants)
     assert row["status"] == "error"

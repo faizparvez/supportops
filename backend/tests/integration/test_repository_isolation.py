@@ -17,6 +17,7 @@ from uuid import UUID
 
 import psycopg
 import pytest
+from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
@@ -55,6 +56,8 @@ INSERTS = {
     "conversations.create_conversation",
     "messages.add_message",
     "llm_calls.record_llm_call",
+    "tickets.create_or_get_ticket",
+    "tool_calls.record_tool_call",
 }
 # The fixture's vector, as the list a caller passes to hybrid_search.
 FIXTURE_QUERY_VECTOR = [1.0] + [0.0] * 383
@@ -370,6 +373,56 @@ async def probe_record_llm_call(
     return set()
 
 
+async def probe_create_or_get_ticket(
+    session: AsyncSession, world: TwoTenants, tenant_id: UUID
+) -> set[UUID]:
+    # Tenant B's conversation and customer already have a ticket in this very category, so a
+    # lookup that forgot its tenant would hand back tenant B's ticket instead of an error.
+    try:
+        async with session.begin_nested():
+            ticket, _ = await repository("tickets").create_or_get_ticket(
+                session,
+                tenant_id,
+                conversation_id=world.b.conversation.id,
+                customer_id=world.b1.id,
+                category="complaint",
+                summary=SHARED_MESSAGE,
+                transcript=SHARED_MESSAGE,
+            )
+    except IntegrityError:
+        return set()  # the foreign keys refused tenant B's conversation and customer
+    return {ticket.id}
+
+
+async def probe_record_tool_call(
+    session: AsyncSession, world: TwoTenants, tenant_id: UUID
+) -> set[UUID]:
+    try:
+        async with session.begin_nested():
+            await repository("tool_calls").record_tool_call(
+                session,
+                tenant_id,
+                conversation_id=world.b.conversation.id,
+                tool_name="lookup_order",
+                args={"order_number": "VO-10001"},
+                result_summary="found VO-10001",
+                status="ok",
+                latency_ms=12,
+            )
+    except IntegrityError:
+        return set()
+    return set()
+
+
+async def probe_list_tool_calls(
+    session: AsyncSession, world: TwoTenants, tenant_id: UUID
+) -> set[UUID]:
+    rows = await repository("tool_calls").list_for_conversation(
+        session, tenant_id, world.b.conversation.id
+    )
+    return {row.id for row in rows}
+
+
 async def probe_hybrid_search(
     session: AsyncSession, world: TwoTenants, tenant_id: UUID
 ) -> set[UUID]:
@@ -416,6 +469,9 @@ PROBES: dict[str, Probe] = {
     "messages.add_message": probe_add_message,
     "messages.recent_messages": probe_recent_messages,
     "llm_calls.record_llm_call": probe_record_llm_call,
+    "tickets.create_or_get_ticket": probe_create_or_get_ticket,
+    "tool_calls.record_tool_call": probe_record_tool_call,
+    "tool_calls.list_for_conversation": probe_list_tool_calls,
     "search.hybrid_search": probe_hybrid_search,
 }
 each_probe = pytest.mark.parametrize("name", sorted(PROBES))
@@ -441,7 +497,15 @@ def test_every_repository_function_has_a_probe() -> None:
 def test_signatures_take_the_tenant_and_order_functions_the_customer() -> None:
     functions = {k: f for k, f in repository_functions().items() if k not in TENANT_LOOKUPS}
     modules = ("users", "orders", "documents", "jobs", "chunks")
-    for module in (*modules, "conversations", "messages", "llm_calls", "search"):
+    for module in (
+        *modules,
+        "conversations",
+        "messages",
+        "llm_calls",
+        "tickets",
+        "tool_calls",
+        "search",
+    ):
         assert any(name.startswith(f"{module}.") for name in functions), module
 
     for name, function in functions.items():
@@ -579,6 +643,69 @@ async def test_user_functions_reach_their_own_tenant(
         assert await users.delete_expired_demo_users(session, a.id, now=now) == 1
         assert await users.get_user(session, a.id, a.expired_demo.id) is None
         assert await users.get_user(session, a.id, demo.id) is not None
+
+
+# R9 (a replayed node finds its ticket: same conversation and category, one row)
+async def test_create_or_get_ticket_is_idempotent(
+    app_engine: AsyncEngine, two_tenants: TwoTenants
+) -> None:
+    a = two_tenants.a
+    async with tenant_session(app_engine, a.id) as session:
+        tickets_module = repository("tickets")
+
+        async def file(category: str) -> tuple[Any, bool]:
+            return await tickets_module.create_or_get_ticket(
+                session,
+                a.id,
+                conversation_id=a.conversation.id,
+                customer_id=two_tenants.a1.id,
+                category=category,
+                summary="first",
+                transcript="user: first",
+            )
+
+        first, created_first = await file("human_request")
+        again, created_again = await file("human_request")
+        other, created_other = await file("refund_request")
+
+        assert (created_first, created_again, created_other) == (True, False, True)
+        assert first.id == again.id and other.id != first.id
+        assert (first.status, first.summary) == ("open", "first")
+        count = (
+            await session.execute(
+                text("SELECT count(*) FROM tickets WHERE category = 'human_request'")
+            )
+        ).scalar_one()
+        assert count == 1
+        # The fixture's own complaint ticket was found, not duplicated.
+        _, created_complaint = await file("complaint")
+        assert created_complaint is False
+
+
+async def test_tool_calls_of_a_conversation_are_listed_after_the_older_ones(
+    app_engine: AsyncEngine, two_tenants: TwoTenants
+) -> None:
+    a = two_tenants.a
+    async with tenant_session(app_engine, a.id) as session:
+        module = repository("tool_calls")
+        ids = [
+            await module.record_tool_call(
+                session,
+                a.id,
+                conversation_id=a.conversation.id,
+                tool_name=name,
+                args={},
+                result_summary=name,
+                status="ok",
+                latency_ms=1,
+            )
+            for name in ("list_orders", "create_ticket")
+        ]
+        rows = await module.list_for_conversation(session, a.id, a.conversation.id)
+
+    # Rows written in one transaction share now(), so only the older fixture row has a fixed place.
+    assert rows[0].id == a.conversation.tool_call_id
+    assert {row.id for row in rows[1:]} == set(ids)
 
 
 async def test_tenant_lookups_need_no_context(

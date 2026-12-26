@@ -4,6 +4,7 @@
 import asyncio
 from collections.abc import Iterator
 from datetime import UTC, datetime
+from typing import Any
 
 import psycopg
 import pytest
@@ -12,12 +13,18 @@ from langchain_core.messages import AIMessage, HumanMessage
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from support.counters import CounterRow, read_counter, reset_rate_counters
-from support.llms import RateLimitLikeError, ScriptedChatModel, llm_call_rows, usage
+from support.llms import (
+    RateLimitLikeError,
+    ScriptedChatModel,
+    ScriptedRunnable,
+    llm_call_rows,
+    usage,
+)
 from support.tenants import TwoTenants
 from supportops.llm.budget import chain_has_room, release, reserve, settle
-from supportops.llm.factory import build_chain, stream_answer
+from supportops.llm.factory import build_chain, invoke_model, stream_answer
 from supportops.llm.pools import Pool
-from supportops.llm.tracker import BudgetExhausted, LlmCallTracker, ProviderError
+from supportops.llm.tracker import BudgetExhausted, LlmCallTracker, LlmRole, ProviderError
 
 pytestmark = pytest.mark.integration
 
@@ -176,12 +183,14 @@ def chain_pools(**caps: int) -> list[Pool]:
     return [pool(f"chain-{n}", **caps) for n in (1, 2)]
 
 
-def make_tracker(engine: AsyncEngine, world: TwoTenants, pools: list[Pool]) -> LlmCallTracker:
+def make_tracker(
+    engine: AsyncEngine, world: TwoTenants, pools: list[Pool], role: LlmRole = "answer"
+) -> LlmCallTracker:
     return LlmCallTracker(
         engine,
         tenant_id=world.a.id,
         conversation_id=None,
-        role="answer",
+        role=role,
         estimate_tokens=ESTIMATE,
         clock=lambda: NOW,
         chain=pools,
@@ -315,3 +324,85 @@ async def test_a_cancelled_call_leaves_tokens_reserved_unchanged(
         await task
 
     assert counter(owner_conn, pools[0]) == CounterRow(count=1, tokens_reserved=0, tokens_used=0)
+
+
+def build_chain_of(pools: list[Pool], slots: list[ScriptedRunnable]) -> Any:
+    """A chain over scripted non-streaming slots, through the real BudgetedModel and fallbacks."""
+    return build_chain(list(zip(pools, slots, strict=False)))
+
+
+# ---------- The non-streaming path: invoke_model (spec 06, R12, R13, AC9) ----------
+
+
+# R13 (the row carries the call's role, so the cost view can tell classifier from answer)
+async def test_invoke_model_writes_one_row_with_the_given_role(
+    app_engine: AsyncEngine, owner_conn: psycopg.Connection, two_tenants: TwoTenants
+) -> None:
+    pools = chain_pools()
+    reply = AIMessage("It shipped.", usage_metadata=usage(100, 20))
+    chain = build_chain_of(pools, [ScriptedRunnable(reply)])
+    tracker = make_tracker(app_engine, two_tenants, pools, role="order_agent")
+
+    result = await invoke_model(chain, MESSAGES, tracker)
+
+    assert result is reply
+    assert counter(owner_conn, pools[0]) == CounterRow(count=1, tokens_reserved=0, tokens_used=120)
+    [row] = new_rows(owner_conn, two_tenants)
+    assert (row["role"], row["status"], row["prompt_tokens"], row["completion_tokens"]) == (
+        "order_agent",
+        "ok",
+        100,
+        20,
+    )
+
+
+# AC9 (a raising call)
+async def test_a_raising_invoke_releases_its_reservation(
+    app_engine: AsyncEngine, owner_conn: psycopg.Connection, two_tenants: TwoTenants
+) -> None:
+    pools = chain_pools()
+    chain = build_chain_of(pools, [ScriptedRunnable(error=RateLimitLikeError("429"))])
+
+    with pytest.raises(ProviderError):
+        await invoke_model(chain, MESSAGES, make_tracker(app_engine, two_tenants, pools))
+
+    assert counter(owner_conn, pools[0]) == CounterRow(count=1, tokens_reserved=0, tokens_used=0)
+    [row] = new_rows(owner_conn, two_tenants)
+    assert row["status"] == "error"
+
+
+# AC9 (the task is cancelled while the provider call is in flight)
+async def test_a_cancelled_invoke_releases_its_reservation(
+    app_engine: AsyncEngine, owner_conn: psycopg.Connection, two_tenants: TwoTenants
+) -> None:
+    pools = chain_pools()
+    started = asyncio.Event()
+    chain = build_chain_of(pools, [ScriptedRunnable(hang=True, started=started)])
+    task = asyncio.create_task(
+        invoke_model(chain, MESSAGES, make_tracker(app_engine, two_tenants, pools))
+    )
+    await asyncio.wait_for(started.wait(), timeout=30)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert counter(owner_conn, pools[0]) == CounterRow(count=1, tokens_reserved=0, tokens_used=0)
+
+
+# AC18 (nothing is sent when every pool is full)
+async def test_invoke_with_every_pool_full_is_budget_exhausted(
+    app_engine: AsyncEngine, owner_conn: psycopg.Connection, two_tenants: TwoTenants
+) -> None:
+    pools = chain_pools(requests=1)
+    for p in pools:
+        assert await reserve(app_engine, p, tokens=1, now=NOW) is not None
+    slots = [ScriptedRunnable(AIMessage("x")), ScriptedRunnable(AIMessage("x"))]
+
+    with pytest.raises(BudgetExhausted):
+        await invoke_model(
+            build_chain_of(pools, slots), MESSAGES, make_tracker(app_engine, two_tenants, pools)
+        )
+
+    assert [slot.calls for slot in slots] == [0, 0]
+    [row] = new_rows(owner_conn, two_tenants)
+    assert row["status"] == "refused"

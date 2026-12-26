@@ -39,7 +39,14 @@ Constraints that shape the answers:
 
 ### Measured caps
 
-_Filled in when the structured-output roles are measured (task T19): the `completion_tokens` and `finish_reason` of one real `gpt-oss-20b` call per role, and the `ROLE_MAX_OUTPUT` values chosen from them._
+Measured on 2026-12-26 with `scripts/smoke_llm_chain.py --structured`: one real `openai/gpt-oss-20b` call per role at reasoning effort `low` and no output cap, using `json_schema` structured output with `include_raw`. Groq counts reasoning tokens in `completion_tokens`, so these are the totals the cap must cover.
+
+| Role | `completion_tokens` | `finish_reason` | Schema parsed | `ROLE_MAX_OUTPUT` |
+| --- | --- | --- | --- | --- |
+| `classifier` | 23 | `stop` | yes | 300 |
+| `collect_details` | 42 | `stop` | yes | 600 |
+
+The caps are well above the measurement (the "2x, rounded up" rule first gave 100 each and was rejected). The measurement is one short message per role, so it is a floor. `collect_details` echoes the customer's reason into its JSON, and a message can be 1000 characters (about 340 tokens), plus reasoning tokens on top, so it gets 600. The classifier outputs one word but its reasoning varies, so it gets 300. The reservation estimate adds the cap to the prompt, so a higher cap reserves more of the free-tier pool per call; that is accepted for fewer truncated calls. Truncation is still safe: a truncated or unparsed result raises `StructuredOutputFailed` and the chain falls through to the next model (design E4). If `llm_calls` later shows frequent fall-through for these two roles, raise the caps again.
 
 ## Consequences and tradeoffs
 

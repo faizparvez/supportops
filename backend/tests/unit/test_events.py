@@ -1,4 +1,4 @@
-"""Typed chat events and their SSE form (spec 04, R41)."""
+"""Typed chat events and their SSE form (spec 04, R41; spec 06, R11, R12, R20)."""
 
 import json
 import subprocess
@@ -9,6 +9,7 @@ import pytest
 
 from supportops.chat.events import (
     ERROR_MESSAGES,
+    AwaitingApprovalEvent,
     CitationEvent,
     DoneEvent,
     ErrorEvent,
@@ -16,6 +17,7 @@ from supportops.chat.events import (
     ReplaceEvent,
     SuggestionsEvent,
     TokenEvent,
+    ToolCallEvent,
     to_sse,
 )
 
@@ -67,6 +69,17 @@ OFFER = HumanOffer(label="Talk to a person", contact="help@veloura.example")
             {"message_id": str(MESSAGE), "abstained": False, "reason": None},
         ),
         (
+            ToolCallEvent(name="lookup_order", status="ok"),
+            "tool_call",
+            {"name": "lookup_order", "status": "ok"},
+        ),
+        (
+            ToolCallEvent(name="request_refund", status="refused"),
+            "tool_call",
+            {"name": "request_refund", "status": "refused"},
+        ),
+        (AwaitingApprovalEvent(), "awaiting_approval", {}),
+        (
             ErrorEvent(code="internal", message=ERROR_MESSAGES["internal"]),
             "error",
             {"code": "internal", "message": "Something went wrong. Please try again."},
@@ -87,6 +100,9 @@ def test_error_messages_are_fixed_constants() -> None:
         "budget_exhausted": "The demo's daily AI budget is used up; try again tomorrow.",
         "provider_error": "The assistant is unavailable right now. Please try again.",
         "internal": "Something went wrong. Please try again.",
+        "unavailable": (
+            "The assistant is temporarily unavailable. Please try again, or ask for a person."
+        ),
     }
 
 

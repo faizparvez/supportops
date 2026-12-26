@@ -148,3 +148,113 @@ def test_start_at_must_be_in_the_chain() -> None:
 
     with pytest.raises(ValueError, match="not in the answer chain"):
         get_model("answer", settings(), start_at="no-such-model")
+
+
+# ---------- Spec 06: the order agent's chain (R7, R12, R13, AC9) ----------
+
+
+def tool_names(bound_kwargs: dict[str, object]) -> set[str]:
+    """Names of the tools bound to a model, whatever the provider's tool format."""
+    names: set[str] = set()
+    for tool in bound_kwargs["tools"]:  # type: ignore[attr-defined]
+        if isinstance(tool, dict) and "function" in tool:
+            names.add(tool["function"]["name"])
+        elif isinstance(tool, dict):  # Gemini: {"function_declarations": [{"name": ...}]}
+            names.update(item["name"] for item in tool["function_declarations"])
+        else:
+            raise AssertionError(f"unexpected tool format: {tool!r}")
+    return names
+
+
+def test_the_order_agent_uses_the_full_chain_with_its_cap_and_two_tools() -> None:
+    from langchain_core.runnables import RunnableBinding, RunnableWithFallbacks
+
+    from supportops.llm.factory import get_model
+
+    chain = get_model("order_agent", settings())
+
+    assert isinstance(chain, RunnableWithFallbacks)
+    wrappers = [chain.runnable, *chain.fallbacks]
+    assert [w.pool.model for w in wrappers] == [*GROQ_MODELS, "gemini-3.5-flash-lite"]  # type: ignore[attr-defined]
+    for wrapper in wrappers:
+        binding = wrapper.model  # type: ignore[attr-defined]
+        assert isinstance(binding, RunnableBinding)
+        assert tool_names(binding.kwargs) == {"lookup_order", "list_orders"}
+        # Tools and structured output never share a chain (design: no chain uses both).
+        assert "response_format" not in binding.kwargs
+        assert "ls_structured_output_format" not in binding.kwargs
+    groq = [w.model.bound for w in wrappers[:3]]  # type: ignore[attr-defined]
+    assert all(isinstance(model, ChatGroq) and model.max_tokens == 400 for model in groq)
+    gemini = wrappers[3].model.bound  # type: ignore[attr-defined]
+    assert isinstance(gemini, ChatGoogleGenerativeAI) and gemini.max_output_tokens == 400
+
+
+def test_the_answer_chain_is_unchanged_by_the_new_roles() -> None:
+    from langchain_core.runnables import RunnableBinding
+
+    from supportops.llm.factory import get_model
+
+    chain = get_model("answer", settings(llm_answer_max_tokens=700))
+
+    for wrapper in [chain.runnable, *chain.fallbacks]:
+        assert not isinstance(wrapper.model, RunnableBinding)  # type: ignore[attr-defined]
+    assert chain.runnable.model.max_tokens == 700  # type: ignore[attr-defined]
+
+
+def test_the_role_caps_are_the_answer_setting_and_the_agent_constant() -> None:
+    from supportops.llm.factory import ROLE_MAX_OUTPUT, role_max_output
+
+    assert ROLE_MAX_OUTPUT["order_agent"] == 400
+    assert role_max_output("order_agent", settings()) == 400
+    assert role_max_output("answer", settings(llm_answer_max_tokens=650)) == 650
+
+
+def test_the_tool_argument_models_hold_business_arguments_only() -> None:
+    from supportops.graph.tools import (
+        INJECTED_KEYS,
+        NOT_FOUND,
+        CustomerScope,
+        ListOrdersArgs,
+        LookupOrderArgs,
+    )
+
+    assert set(LookupOrderArgs.model_fields) == {"order_number"}
+    assert set(ListOrdersArgs.model_fields) == {"status", "limit"}
+    assert not INJECTED_KEYS & (
+        set(LookupOrderArgs.model_fields) | set(ListOrdersArgs.model_fields)
+    )
+    assert {"tenant_id", "customer_id"} == INJECTED_KEYS
+    assert NOT_FOUND == "I couldn't find an order with that number on your account."
+    assert set(CustomerScope.__dataclass_fields__) == INJECTED_KEYS  # type: ignore[attr-defined]
+    with pytest.raises(ValueError):
+        ListOrdersArgs(limit=11)
+    with pytest.raises(ValueError):
+        LookupOrderArgs(order_number="x" * 33)
+    assert ListOrdersArgs().limit == 5
+
+
+def test_chat_services_gain_chains_that_default_to_none() -> None:
+    from supportops.chat.services import ChatServices
+
+    services = ChatServices(models=object(), answer_chain=lambda: None, pools=list)  # type: ignore[arg-type,return-value]
+
+    assert services.agent_chain is None
+
+
+def test_the_structured_role_caps_cover_a_long_echoed_reason() -> None:
+    """collect_details repeats the customer's reason, so a 700-character one must still fit."""
+    import json
+
+    from supportops.chat.prompt import estimate_tokens
+    from supportops.graph.nodes.refund import RefundDetails
+    from supportops.llm.factory import ROLE_MAX_OUTPUT, role_max_output
+
+    reason = "The sneakers arrived too small and the sole came loose. " * 13
+    details = RefundDetails(order_number="VO-10023", reason=reason[:700])
+    echoed = estimate_tokens(json.dumps(details.model_dump()))
+    reasoning_headroom = 150  # measured 42 tokens in total on a short sample, so 150 is generous
+
+    assert len(details.reason or "") == 700
+    assert echoed + reasoning_headroom <= ROLE_MAX_OUTPUT["collect_details"]
+    assert ROLE_MAX_OUTPUT["classifier"] == 300
+    assert role_max_output("collect_details", settings()) == 600
