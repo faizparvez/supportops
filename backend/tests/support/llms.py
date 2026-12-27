@@ -25,6 +25,7 @@ class ScriptedChatModel(BaseChatModel):
     - `fail_before`: raised before the first chunk (with_fallbacks then tries the next model).
     - `fail_after`: after that many pieces, raise `RateLimitLikeError` (no fallback any more).
     - `hang_after`: after that many pieces, wait forever (for cancellation tests).
+    - `delay`: seconds to wait before the first piece (a slow model, for concurrency tests).
     - `usage`: attached to a final empty chunk, as providers report it at the end.
     - `reasoning`: sent first, both as `additional_kwargs["reasoning_content"]` and as a
       `{"type": "reasoning"}` content block, the two ways providers deliver it.
@@ -35,6 +36,7 @@ class ScriptedChatModel(BaseChatModel):
     fail_before: Any = None
     fail_after: int | None = None
     hang_after: int | None = None
+    delay: float = 0.0
     usage: UsageMetadata | None = None
     reasoning: str | None = None
     calls: int = 0
@@ -74,6 +76,8 @@ class ScriptedChatModel(BaseChatModel):
         self.seen = list(messages)
         if self.fail_before is not None:
             raise self.fail_before
+        if self.delay:
+            await asyncio.sleep(self.delay)
         if self.reasoning is not None:
             yield ChatGenerationChunk(
                 message=AIMessageChunk(
@@ -175,6 +179,19 @@ def intent_steps(*intents: str, repeat_last: bool = False) -> ScriptedSteps:
     steps = [
         item if isinstance(item, Exception) else structured_result(IntentResult(intent=item))
         for item in intents
+    ]
+    return ScriptedSteps(*steps, repeat_last=repeat_last)
+
+
+def details_steps(
+    *details: dict[str, str | None] | Exception, repeat_last: bool = False
+) -> ScriptedSteps:
+    """A scripted refund-details extractor: one `{order_number, reason}` per call, or an error."""
+    from supportops.graph.nodes.refund import RefundDetails
+
+    steps = [
+        item if isinstance(item, Exception) else structured_result(RefundDetails(**item))
+        for item in details
     ]
     return ScriptedSteps(*steps, repeat_last=repeat_last)
 

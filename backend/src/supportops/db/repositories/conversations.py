@@ -75,6 +75,21 @@ async def set_status(
     )
 
 
+async def lock_status(session: AsyncSession, tenant_id: UUID, conversation_id: UUID) -> str | None:
+    """Read the conversation's status and lock its row until the transaction ends.
+
+    Why: the refund request reads `prior_status` and then writes `awaiting_approval`. The row
+    lock makes two refund requests in one conversation take turns, so neither reads a status
+    the other is about to change.
+    """
+    query = (
+        select(Conversation.status)
+        .where(Conversation.tenant_id == tenant_id, Conversation.id == conversation_id)
+        .with_for_update()
+    )
+    return (await session.execute(query)).scalar_one_or_none()
+
+
 async def list_conversations(
     session: AsyncSession, tenant_id: UUID, *, customer_id: UUID
 ) -> list[Conversation]:

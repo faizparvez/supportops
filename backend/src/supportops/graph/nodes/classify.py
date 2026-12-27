@@ -123,7 +123,17 @@ async def classify_intent(
         logger.warning("The classifier could not run", exc_info=True)
         runtime.stream_writer(ErrorEvent(code="unavailable", message=ERROR_MESSAGES["unavailable"]))
         return failed_update()
+    update: dict[str, Any] = {"intent": intent}
+    if state.get("pending_action") is not None:
+        if intent in ("human", "complaint"):
+            # A person or a complaint wins over a half-collected refund, and ends it (R22, Q4).
+            update["pending_action"] = None
+        else:
+            # Code, not the model, keeps a refund going: "VO-10023" alone says nothing, so
+            # whatever the classifier guessed, the draft decides.
+            intent = "refund"
+            update["intent"] = intent
     conversation = context.conversation
     async with tenant_session(context.engine, conversation.tenant_id) as session:
         await set_intent(session, conversation.tenant_id, conversation.id, intent)
-    return {"intent": intent}
+    return update

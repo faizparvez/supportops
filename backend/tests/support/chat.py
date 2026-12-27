@@ -126,6 +126,7 @@ def chat_services(
     classifier: Runnable[Any, Any] | None = None,
     classifier_pool: Pool | None = None,
     agent: Runnable[Any, Any] | None = None,
+    details: Runnable[Any, Any] | None = None,
 ) -> ChatServices:
     """ChatServices over fakes: the given models behind real BudgetedModel wrappers.
 
@@ -149,12 +150,18 @@ def chat_services(
         if agent is not None
         else None
     )
+    details_chain = (
+        build_chain([(Pool("groq", "chat-details", 100_000, 100), details)])
+        if details is not None
+        else None
+    )
     return ChatServices(
         models=cache,
         answer_chain=lambda: build_chain(slots),
         pools=lambda: list(chain_pools),
         classifier_chain=lambda: classifier_chain,
         agent_chain=(lambda: agent_chain) if agent_chain is not None else None,
+        details_chain=(lambda: details_chain) if details_chain is not None else None,
     )
 
 

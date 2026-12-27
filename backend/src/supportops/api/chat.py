@@ -18,11 +18,13 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 from sse_starlette import EventSourceResponse, ServerSentEvent
+from starlette.background import BackgroundTask
 
 from supportops.api.auth import AppSettings, Engine
 from supportops.auth.dependencies import Principal, require_role
 from supportops.auth.tokens import Role
 from supportops.chat.events import to_sse
+from supportops.chat.lock import ConversationLock, try_lock_conversation
 from supportops.chat.ownership import (
     ConversationNotFound,
     OwnedConversation,
@@ -81,6 +83,17 @@ def get_graph_runner(request: Request) -> GraphRunner | None:
 
 
 Runner = Annotated[GraphRunner | None, Depends(get_graph_runner)]
+
+
+def get_lock_engine(request: Request) -> AsyncEngine:
+    """The engine for conversation-lock connections (503 when the app has no database)."""
+    engine: AsyncEngine | None = request.app.state.lock_engine
+    if engine is None:
+        raise HTTPException(status_code=503, detail="Chat is not configured")
+    return engine
+
+
+LockEngine = Annotated[AsyncEngine, Depends(get_lock_engine)]
 
 
 class ConversationStarted(BaseModel):
@@ -234,6 +247,7 @@ async def send_message(
     settings: AppSettings,
     services: Services,
     runner: Runner,
+    lock_engine: LockEngine,
     clock: Now,
 ) -> EventSourceResponse:
     """Answer one customer message as a Server-Sent Events stream (R39-R42).
@@ -290,6 +304,24 @@ async def send_message(
     if runner is None:
         raise HTTPException(status_code=503, detail="Chat is not configured")
 
+    # The lock comes after every refusal above, so a refused request never opens a connection.
+    lock = await try_lock_conversation(lock_engine, conversation.id)
+    if lock is None:
+        raise HTTPException(status_code=409, detail="conversation_busy")
+    try:
+        # A refund turn may have just ended in `awaiting_approval` between the first read and
+        # the lock. Nothing has been saved yet, so refusing here costs nothing (R23).
+        async with tenant_session(engine, principal.tenant_id) as session:
+            try:
+                conversation = await load_owned_conversation(session, principal, conversation_id)
+            except ConversationNotFound:
+                raise HTTPException(status_code=404, detail="Not found") from None
+        if conversation.status in REFUSED_STATUSES:
+            raise HTTPException(status_code=409, detail=REFUSED_STATUSES[conversation.status])
+    except BaseException:
+        await lock.release()
+        raise
+
     events = _stream(
         runner,
         conversation,
@@ -302,10 +334,14 @@ async def send_message(
         settings=settings,
         services=services,
         clock=clock,
+        lock=lock,
     )
     return EventSourceResponse(
         events,
         ping=15,
+        # If the stream never starts (the client left first), the generator's `finally` never
+        # runs, so the response's own cleanup frees the lock. Release is idempotent.
+        background=BackgroundTask(lock.release),
         # Proxies such as nginx would otherwise buffer the stream and deliver it all at the end.
         headers={"X-Accel-Buffering": "no", "Cache-Control": "no-store"},
     )
@@ -324,6 +360,7 @@ async def _stream(
     settings: Settings,
     services: ChatServices,
     clock: Clock,
+    lock: ConversationLock,
 ) -> AsyncIterator[ServerSentEvent]:
     """The turn's events as SSE. The graph's types are imported here, on the first turn, so
     `import supportops.main` never loads LangChain (R14)."""
@@ -349,6 +386,8 @@ async def _stream(
         # The client went away; the handler's shielded cleanup has released the budget (R42).
         logger.info("Chat stream cancelled")
         raise
+    finally:
+        await lock.release()
 
 
 def _log_missing_key() -> None:

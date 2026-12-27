@@ -14,7 +14,13 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import UUID
 
-from supportops.chat.events import ERROR_MESSAGES, ChatEvent, DoneEvent, ErrorEvent
+from supportops.chat.events import (
+    ERROR_MESSAGES,
+    AwaitingApprovalEvent,
+    ChatEvent,
+    DoneEvent,
+    ErrorEvent,
+)
 from supportops.chat.ownership import OwnedConversation
 from supportops.config import Settings
 from supportops.db.engine import CONNECT_ARGS, to_libpq_url
@@ -23,6 +29,7 @@ from supportops.db.session import tenant_session
 from supportops.graph.context import TurnContext
 
 if TYPE_CHECKING:
+    from langchain_core.runnables import RunnableConfig
     from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
     from langgraph.graph.state import CompiledStateGraph
     from psycopg_pool import AsyncConnectionPool
@@ -36,7 +43,7 @@ CHECKPOINT_DATA_TABLES = ("checkpoints", "checkpoint_blobs", "checkpoint_writes"
 POOL_MIN, POOL_MAX = 2, 4
 
 # Which nodes the compiled graph contains. It changes with each build phase (A, then B, then C).
-GRAPH_PHASE: Literal["A", "B", "C"] = "B"
+GRAPH_PHASE: Literal["A", "B", "C"] = "C"
 
 
 @dataclass(frozen=True)
@@ -44,6 +51,29 @@ class TurnInput:
     """What the customer sent this turn."""
 
     content: str
+
+
+@dataclass(frozen=True)
+class DecidedApproval:
+    """An admin's saved decision, as `refunds/decisions.py` read it back from the approval row.
+
+    A typed value rather than a bare id, so `resume` can only be reached with something the
+    decision service built (AC2: only `delete_threads` takes raw ids).
+    """
+
+    id: UUID
+    conversation_id: UUID
+    order_number: str
+    status: Literal["approved", "rejected"]
+
+
+ResumeOutcome = Literal["resumed", "continued", "already_finished"]
+
+# The only steps a decision may run. A pending step of any other node belongs to a later
+# customer turn, and an admin's request must never run it.
+REFUND_NODES = frozenset(
+    {"refund_policy", "approval_gate", "execute_mock_refund", "notify_outcome"}
+)
 
 
 @dataclass
@@ -90,6 +120,7 @@ class GraphRunner:
             "reply": None,
         }
         reply: dict[str, Any] | None = None
+        interrupted = False
         stream = cast(
             "AsyncGenerator[tuple[str, Any]]",
             self.graph.astream(
@@ -107,6 +138,8 @@ class GraphRunner:
                     if mode == "custom":
                         yield chunk
                     elif mode == "updates":
+                        # The graph paused at the approval gate: the turn ends, the run stays.
+                        interrupted = interrupted or "__interrupt__" in chunk
                         for update in chunk.values():
                             if isinstance(update, dict) and update.get("reply"):
                                 reply = update["reply"]
@@ -118,11 +151,69 @@ class GraphRunner:
             if reply is None:
                 yield ErrorEvent(code="internal", message=ERROR_MESSAGES["internal"])
             return
+        if interrupted:
+            yield AwaitingApprovalEvent()
         yield DoneEvent(
             message_id=UUID(reply["message_id"]),
             abstained=reply["abstained"],
             reason=reply["reason"],
         )
+
+    async def resume(
+        self, conversation: OwnedConversation, approval: DecidedApproval, context: TurnContext
+    ) -> ResumeOutcome:
+        """Carry one decided refund to its end, and never run anything else.
+
+        It continues only when the checkpoint is waiting on this approval's refund work. On a
+        pending interrupt it wakes the gate ("resumed"). If a refund step was left dangling (the
+        turn died after the request committed), it first finishes that step, then wakes the gate
+        if one is now waiting ("continued"). Anything else, such as a later turn that died
+        mid-answer, is left alone ("already_finished"). The wake-up payload carries no decision:
+        the nodes read it from the approval row.
+        """
+        from langgraph.types import Command
+
+        if approval.conversation_id != conversation.id:
+            raise ValueError("the approval belongs to another conversation")
+        config: RunnableConfig = {"configurable": {"thread_id": str(conversation.id)}}
+        state = await self.graph.aget_state(config)
+        if not self._is_this_approvals_work(state, approval):
+            return "already_finished"
+        wake: Command[Any] = Command(resume={"approval_id": str(approval.id)})
+        if state.interrupts:
+            await self._run(wake, config, context)
+            return "resumed"
+        await self._run(None, config, context)  # finish the dangling step
+        state = await self.graph.aget_state(config)
+        if state.interrupts and self._is_this_approvals_work(state, approval):
+            await self._run(wake, config, context)
+        return "continued"
+
+    @staticmethod
+    def _is_this_approvals_work(state: Any, approval: DecidedApproval) -> bool:
+        """True if everything pending in the checkpoint is this approval's refund work."""
+        pending = set(state.next)
+        if not pending or not pending <= REFUND_NODES:
+            return False
+        values = state.values
+        if values.get("approval_id") == str(approval.id):
+            return True
+        # A turn that died inside `refund_policy` after its request committed never returned,
+        # so the state has no approval id yet. Re-running the node is safe (its re-entry rule
+        # finds this approval) when the draft names this approval's order.
+        draft = values.get("pending_action") or {}
+        return (
+            pending == {"refund_policy"}
+            and not values.get("approval_id")
+            and draft.get("order_number") == approval.order_number
+        )
+
+    async def _run(self, graph_input: Any, config: Any, context: TurnContext) -> None:
+        """Drive the graph until it pauses or ends. Resumes have no client, so nothing streams."""
+        async for _ in self.graph.astream(
+            graph_input, config, context=context, stream_mode="updates"
+        ):
+            pass
 
     async def is_finished(self, conversation: OwnedConversation) -> bool:
         """True when the thread has no pending step and no pending interrupt."""

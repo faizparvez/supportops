@@ -32,6 +32,7 @@ from support.graph import turn_context
 from support.llms import (
     ScriptedChatModel,
     ScriptedSteps,
+    details_steps,
     intent_steps,
     llm_call_rows,
     tool_call_message,
@@ -47,6 +48,11 @@ from supportops.graph.nodes.replies import CAP_MESSAGE, FIXED_REPLY
 from supportops.graph.runner import GraphRunner, TurnInput
 
 pytestmark = pytest.mark.integration
+
+
+def refund_request(order: str | None, reason: str | None) -> dict[str, str | None]:
+    return {"order_number": order, "reason": reason}
+
 
 QUESTION = "How long do I have to return an item?"
 ANSWER = "Returns are accepted within 30 days [1]."
@@ -147,6 +153,7 @@ async def make_chat(
         *,
         agent: ScriptedSteps | None = None,
         answer: ScriptedChatModel | None = None,
+        details: ScriptedSteps | None = None,
         classifier_requests: int = 100,
         **setting_overrides: Any,
     ) -> Chat:
@@ -157,6 +164,7 @@ async def make_chat(
             classifier=intents,
             classifier_pool=chat_classifier_pool(requests=classifier_requests),
             agent=agent,
+            details=details,
         )
         conversation = await new_conversation(app_engine, two_tenants.a.id, two_tenants.a1)
         return Chat(
@@ -213,19 +221,21 @@ async def test_an_order_message_goes_through_the_agent_and_a_tool(make_chat: Mak
     assert chat.conversation_row() == ("active", "order")
 
 
-# AC5 (phase B: the refund path is only a ticket until the refund graph exists)
-async def test_a_refund_request_files_a_refund_ticket_and_keeps_the_status(
+# AC5 (phase C: a refund goes to `collect_details`; the details and the policy are in
+# test_refund_graph.py. The phase B ticket fallback is gone from the graph.)
+async def test_a_refund_request_reaches_the_details_step_and_files_no_ticket(
     make_chat: MakeChat,
 ) -> None:
-    chat = await make_chat(intent_steps("refund"))
+    chat = await make_chat(
+        intent_steps("refund"), details=details_steps(refund_request(None, None))
+    )
 
     events = await chat.say("I want a refund for VO-10023")
 
-    assert chat.roles() == ["classifier"]
-    assert chat.tickets() == ["refund_request"]
+    assert chat.roles() == ["classifier", "collect_details"]
+    assert chat.tickets() == []
     assert chat.conversation_row() == ("active", "refund")
-    assert [(n, s) for n, s, _ in chat.tool_rows()] == [("create_ticket", "ok")]
-    assert "ticket" in last_reply(chat)["content"].lower()
+    assert "order" in last_reply(chat)["content"].lower()
     assert done_id(events) == last_reply(chat)["id"]
 
 

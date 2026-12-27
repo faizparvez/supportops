@@ -58,6 +58,8 @@ INSERTS = {
     "llm_calls.record_llm_call",
     "tickets.create_or_get_ticket",
     "tool_calls.record_tool_call",
+    "refunds.insert_if_no_open",
+    "approvals.insert_approval",
 }
 # The fixture's vector, as the list a caller passes to hybrid_search.
 FIXTURE_QUERY_VECTOR = [1.0] + [0.0] * 383
@@ -461,6 +463,139 @@ async def probe_list_tool_calls(
     return {row.id for row in rows}
 
 
+async def probe_insert_refund_if_no_open(
+    session: AsyncSession, world: TwoTenants, tenant_id: UUID
+) -> set[UUID]:
+    # Tenant B's first order already has an open refund, so a conflict check that forgot its
+    # tenant would silently do nothing instead of failing on tenant B's order.
+    try:
+        async with session.begin_nested():
+            refund_id = await repository("refunds").insert_if_no_open(
+                session,
+                tenant_id,
+                conversation_id=world.b.conversation.id,
+                order_id=world.b1.orders[0].id,
+                customer_id=world.b1.id,
+                amount_cents=5000,
+                currency="USD",
+                reason="Wrong size",
+            )
+    except IntegrityError:
+        return set()  # the foreign keys refused tenant B's order, conversation and customer
+    return {refund_id} if refund_id else set()
+
+
+async def probe_open_refunds_for_order(
+    session: AsyncSession, world: TwoTenants, tenant_id: UUID
+) -> set[UUID]:
+    rows = await repository("refunds").open_refunds_for_order(
+        session, tenant_id, world.b1.orders[0].id
+    )
+    return {row.id for row in rows}
+
+
+async def probe_find_unfinished_for_order(
+    session: AsyncSession, world: TwoTenants, tenant_id: UUID
+) -> set[UUID]:
+    row = await repository("refunds").find_unfinished_for_order(
+        session, tenant_id, world.b.conversation.id, world.b1.orders[0].id
+    )
+    return {row.id} if row else set()
+
+
+async def probe_get_refund(session: AsyncSession, world: TwoTenants, tenant_id: UUID) -> set[UUID]:
+    row = await repository("refunds").get_refund(session, tenant_id, world.b.conversation.refund_id)
+    return {row.id} if row else set()
+
+
+async def probe_insert_approval(
+    session: AsyncSession, world: TwoTenants, tenant_id: UUID
+) -> set[UUID]:
+    # Tenant B's refund already has an approval: a lookup without its tenant would return it.
+    try:
+        async with session.begin_nested():
+            approval = await repository("approvals").insert_approval(
+                session,
+                tenant_id,
+                conversation_id=world.b.conversation.id,
+                refund_id=world.b.conversation.refund_id,
+                policy_result={"eligible": True},
+                prior_status="active",
+            )
+    except (IntegrityError, RuntimeError):
+        return set()  # refused by a key, or the conflicting row is not visible to this tenant
+    return {approval.id}
+
+
+async def probe_get_approval_for_refund(
+    session: AsyncSession, world: TwoTenants, tenant_id: UUID
+) -> set[UUID]:
+    row = await repository("approvals").get_for_refund(
+        session, tenant_id, world.b.conversation.refund_id
+    )
+    return {row.id} if row else set()
+
+
+async def probe_load_approval_with_refund(
+    session: AsyncSession, world: TwoTenants, tenant_id: UUID
+) -> set[UUID]:
+    pair = await repository("approvals").load_with_refund(
+        session, tenant_id, world.b.conversation.approval_id
+    )
+    return {pair[0].id, pair[1].id} if pair else set()
+
+
+async def probe_list_open_approvals(
+    session: AsyncSession, world: TwoTenants, tenant_id: UUID
+) -> set[UUID]:
+    pairs = await repository("approvals").list_open(session, tenant_id)
+    return {row.id for pair in pairs for row in pair}
+
+
+async def probe_decide(session: AsyncSession, world: TwoTenants, tenant_id: UUID) -> set[UUID]:
+    decided = await repository("approvals").decide(
+        session,
+        tenant_id,
+        world.b.conversation.approval_id,
+        status="approved",
+        decided_by=world.b1.id,
+        reason="because",
+        now=world.now,
+    )
+    return {world.b.conversation.approval_id} if decided else set()
+
+
+async def probe_complete_approval(
+    session: AsyncSession, world: TwoTenants, tenant_id: UUID
+) -> set[UUID]:
+    row = await repository("approvals").complete(
+        session,
+        tenant_id,
+        world.b.conversation.approval_id,
+        outcome_message_id=world.b.conversation.message_id,
+    )
+    return {row.id} if row else set()
+
+
+async def probe_lock_status(session: AsyncSession, world: TwoTenants, tenant_id: UUID) -> set[UUID]:
+    status = await repository("conversations").lock_status(
+        session, tenant_id, world.b.conversation.id
+    )
+    return {world.b.conversation.id} if status else set()
+
+
+async def probe_get_order(session: AsyncSession, world: TwoTenants, tenant_id: UUID) -> set[UUID]:
+    order = await orders_module().get_order(session, tenant_id, world.b1.id, world.b1.orders[0].id)
+    return {order.id} if order else set()
+
+
+async def probe_get_message(session: AsyncSession, world: TwoTenants, tenant_id: UUID) -> set[UUID]:
+    message = await repository("messages").get_message(
+        session, tenant_id, world.b.conversation.id, world.b.conversation.message_id
+    )
+    return {message.id} if message else set()
+
+
 async def probe_hybrid_search(
     session: AsyncSession, world: TwoTenants, tenant_id: UUID
 ) -> set[UUID]:
@@ -487,6 +622,8 @@ PROBES: dict[str, Probe] = {
     "users.expired_demo_conversation_ids": probe_expired_demo_conversation_ids,
     "orders.list_orders": probe_list_orders,
     "orders.get_order_by_number": probe_get_order_by_number,
+    "orders.get_order": probe_get_order,
+    "messages.get_message": probe_get_message,
     "orders.copy_orders": probe_copy_orders,
     "documents.create_document": probe_create_document,
     "documents.get_document": probe_get_document,
@@ -515,6 +652,17 @@ PROBES: dict[str, Probe] = {
     "tickets.create_or_get_ticket": probe_create_or_get_ticket,
     "tool_calls.record_tool_call": probe_record_tool_call,
     "tool_calls.list_for_conversation": probe_list_tool_calls,
+    "refunds.insert_if_no_open": probe_insert_refund_if_no_open,
+    "refunds.open_refunds_for_order": probe_open_refunds_for_order,
+    "refunds.find_unfinished_for_order": probe_find_unfinished_for_order,
+    "refunds.get_refund": probe_get_refund,
+    "approvals.insert_approval": probe_insert_approval,
+    "approvals.get_for_refund": probe_get_approval_for_refund,
+    "approvals.load_with_refund": probe_load_approval_with_refund,
+    "approvals.list_open": probe_list_open_approvals,
+    "approvals.decide": probe_decide,
+    "approvals.complete": probe_complete_approval,
+    "conversations.lock_status": probe_lock_status,
     "search.hybrid_search": probe_hybrid_search,
 }
 each_probe = pytest.mark.parametrize("name", sorted(PROBES))
@@ -547,6 +695,8 @@ def test_signatures_take_the_tenant_and_order_functions_the_customer() -> None:
         "llm_calls",
         "tickets",
         "tool_calls",
+        "refunds",
+        "approvals",
         "search",
     ):
         assert any(name.startswith(f"{module}.") for name in functions), module

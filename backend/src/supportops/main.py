@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from supportops.api import auth, chat, demo, documents, health, orders, spike
 from supportops.api.spa import mount_spa, spa_is_built
 from supportops.auth.dependencies import require_csrf
+from supportops.chat.lock import build_lock_engine
 from supportops.chat.services import ChatServices
 from supportops.clock import Clock, get_clock
 from supportops.config import Settings, get_settings
@@ -83,6 +84,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 await task
         # Close the DB pool so connections are not left open on Neon.
         await database.engine.dispose()
+        if app.state.lock_engine is not None:
+            await app.state.lock_engine.dispose()
 
 
 def create_app(
@@ -115,6 +118,8 @@ def create_app(
     app.state.chat_services = chat_services
     # None means "the lifespan opens one from CHECKPOINT_DATABASE_URL", or chat answers 503.
     app.state.graph_runner = graph_runner
+    # Lock connections come from their own pool-less engine (chat/lock.py); None without a database.
+    app.state.lock_engine = build_lock_engine(settings)
     if clock is not None:
         frozen = clock
         app.dependency_overrides[get_clock] = lambda: frozen

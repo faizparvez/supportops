@@ -101,3 +101,19 @@ async def copy_orders(
         )
     await session.flush()
     return len(samples)
+
+
+async def get_order(
+    session: AsyncSession, tenant_id: UUID, customer_id: UUID, order_id: UUID
+) -> Order | None:
+    """One of the customer's orders by id, or None.
+
+    For code that already holds an order id from a row it trusts (a refund), when it needs the
+    order number and currency for a message. The customer filter applies here too (R13).
+    """
+    query = (
+        select(Order)
+        .where(Order.tenant_id == tenant_id, Order.customer_id == customer_id, Order.id == order_id)
+        .options(selectinload(Order.items))
+    )
+    return (await session.execute(query)).scalars().first()
