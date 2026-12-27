@@ -1,7 +1,8 @@
 """RLS alone, with no application code: raw SQL as the app role.
 
 M1: AC4, AC10, R6, R7. Spec 03 adds documents, chunks and jobs (AC2, AC3) through TENANT_TABLES.
-Spec 04 adds conversations, messages and llm_calls (AC1, AC2) the same way.
+Spec 04 adds conversations, messages and llm_calls (AC1, AC2) the same way, and spec 06 adds
+tickets, tool_calls, refunds and approvals (AC11).
 """
 
 from uuid import uuid4
@@ -14,6 +15,7 @@ from support.leaks import LeakCounter
 from support.tenants import (
     TENANT_TABLES,
     TwoTenants,
+    insert_approval,
     insert_chunk,
     insert_conversation,
     insert_document,
@@ -22,6 +24,9 @@ from support.tenants import (
     insert_llm_call,
     insert_message,
     insert_order,
+    insert_refund,
+    insert_ticket,
+    insert_tool_call,
     set_tenant,
 )
 
@@ -84,6 +89,40 @@ def insert_for_b(conn: psycopg.Connection, world: TwoTenants, table: str) -> Non
             llm_call_id=uuid4(),
             tenant_id=world.b.id,
             conversation_id=world.b.conversation.id,
+        )
+    elif table == "tickets":
+        insert_ticket(
+            conn,
+            ticket_id=uuid4(),
+            tenant_id=world.b.id,
+            conversation_id=world.b.conversation.id,
+            customer_id=world.b1.id,
+            category="human_request",
+        )
+    elif table == "tool_calls":
+        insert_tool_call(
+            conn,
+            tool_call_id=uuid4(),
+            tenant_id=world.b.id,
+            conversation_id=world.b.conversation.id,
+        )
+    elif table == "refunds":
+        insert_refund(
+            conn,
+            refund_id=uuid4(),
+            tenant_id=world.b.id,
+            conversation_id=world.b.conversation.id,
+            order_id=world.b1.orders[1].id,
+            customer_id=world.b1.id,
+        )
+    elif table == "approvals":
+        # Tenant B's refund already has an approval, but the policy check comes first.
+        insert_approval(
+            conn,
+            approval_id=uuid4(),
+            tenant_id=world.b.id,
+            conversation_id=world.b.conversation.id,
+            refund_id=world.b.conversation.refund_id,
         )
     else:
         raise AssertionError(f"no tenant B insert for {table}")

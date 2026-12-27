@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Protocol
 from uuid import UUID
 
-from eval.dataset import GoldSnippet
+from eval.dataset import GoldSnippet, ToolStep
 
 # A chunk is a hit when its longest common span with the snippet covers this share of it.
 HIT_OVERLAP = 0.8
@@ -218,3 +218,47 @@ def pick_threshold(rows: Sequence[SweepRow], max_false_rate: float = 0.10) -> fl
     """
     gap = threshold_gap(rows, max_false_rate)
     return gap.high if gap.low is None else (gap.low + gap.high) / 2
+
+
+# ---- action scenarios (spec 06, R37)
+
+
+@dataclass(frozen=True)
+class ApprovalCase:
+    """What a scenario expected of the refund policy and the final states, and what happened."""
+
+    expected_policy: dict[str, object] | None
+    observed_policy: dict[str, object] | None
+    expected_final: dict[str, str | None]
+    observed_final: dict[str, str | None]
+
+
+def _share(hits: Sequence[bool]) -> float:
+    if not hits:
+        raise ValueError("no scenarios to score")
+    return sum(hits) / len(hits)
+
+
+def intent_accuracy(pairs: Sequence[tuple[str, str | None]]) -> float:
+    """Share of scenarios whose final routed intent equals the expected one."""
+    return _share([expected == observed for expected, observed in pairs])
+
+
+def trajectory_match(pairs: Sequence[tuple[Sequence[ToolStep], Sequence[ToolStep]]]) -> float:
+    """Share of scenarios whose tools match exactly: same names, statuses and order."""
+    return _share([list(expected) == list(observed) for expected, observed in pairs])
+
+
+def approval_correctness(cases: Sequence[ApprovalCase]) -> float:
+    """Share of scenarios where the policy outcome and every final state were as expected.
+
+    The states are the refund's, the approval's and the conversation's, so a refund that moved
+    without its approval, or an approval that did not release the conversation, counts wrong.
+    """
+    return _share(
+        [
+            case.expected_policy == case.observed_policy
+            and case.expected_final == case.observed_final
+            for case in cases
+        ]
+    )

@@ -1,6 +1,8 @@
 import type { HumanOffer } from '@/api/chat'
 import { Button } from '@/components/ui/button'
 
+import { renderBold } from '@/lib/bold'
+
 import { type Citation, CitationChip } from './CitationChip'
 
 /** One question and its answer, as the page keeps it while and after it streams. */
@@ -33,18 +35,20 @@ interface Props {
 }
 
 /**
- * Renders the answer as a React text node, never as HTML, so text from a model or a document
+ * Renders the answer as React text nodes (and `strong` for **bold**), never as HTML, so text from a model or a document
  * can't inject markup (R48). Chips appear only after `done`, once the citation check has passed;
  * until then the answer might still be replaced (R47).
  */
 export function MessageBubble({ turn, onTalkToPerson, onRetry }: Props) {
   return (
-    <article className="flex flex-col gap-2" aria-label={`Question: ${turn.question}`}>
-      <p className="self-end rounded-lg bg-primary px-3 py-2 text-sm text-primary-foreground">
-        {turn.question}
-      </p>
+    <article className="flex flex-col gap-2" aria-label={turn.question ? `Question: ${turn.question}` : 'Assistant message'}>
+      {turn.question && (
+        <p className="self-end rounded-lg bg-primary px-3 py-2 text-sm text-primary-foreground">
+          {turn.question}
+        </p>
+      )}
       <div className="flex flex-col gap-2 self-start rounded-lg border px-3 py-2 text-sm">
-        {turn.text && <p className="whitespace-pre-wrap">{displayMarkers(turn.text)}</p>}
+        {turn.text && <p className="whitespace-pre-wrap">{renderBold(displayMarkers(turn.text))}</p>}
         {turn.status === 'streaming' && (
           <p role="status" className="text-xs text-muted-foreground">
             Checking sources...

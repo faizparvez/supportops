@@ -22,16 +22,20 @@
 
 | Concept | What it shows | Milestone | Where it lives *(planned)* | Interview one-liner |
 |---|---|---|---|---|
-| LangGraph state graph | Explicit, testable workflow instead of one big prompt | M4 | `graph/build.py`, `graph/state.py` | "Every route is an edge I can unit-test with a fake model." |
-| Intent classification + routing | Question / order / refund / complaint | M4 | `graph/nodes/classify_intent.py` | "Structured output into a Literal, then conditional edges." |
-| Structured output | Typed LLM results | M4–M5 | `classify_intent.py`, `graph/nodes/collect_details.py` | "`with_structured_output` into Pydantic, validated before use." |
-| Tool use | Order lookup, list orders, tickets, refund request, escalate | M4–M5 | `tools/` | "Tools take business args only; tenant and customer are injected from state." |
+| LangGraph state graph | Explicit, testable workflow instead of one big prompt | M4 | `graph/builder.py`, `graph/state.py`, `graph/context.py` | "Every route is an edge I can unit-test with a fake model." |
+| Intent classification + routing | Question / order / refund / complaint | M4 | `graph/nodes/classify.py` | "Structured output into a Literal, then conditional edges." |
+| Structured output | Typed LLM results | M4–M5 | `graph/nodes/classify.py`, `graph/nodes/refund.py` (`collect_details`, phase C), `llm/factory.py` | "`with_structured_output` into Pydantic, validated before use." |
+| Tool use | Order lookup, list orders, tickets, refund request, escalate | M4–M5 | `graph/tools.py` (`run_tool`), `graph/nodes/orders.py`, `db/repositories/orders.py` | "Tools take business args only; tenant and customer are injected from state." |
 | Checkpointing / durable state | Conversations survive restarts and sleeps | M4 | `graph/runner.py` (`AsyncPostgresSaver`) | "thread_id = conversation_id in Postgres; the runner is the only checkpointer user." |
-| Interrupts / human-in-the-loop | Refunds pause for an admin | M5 | `graph/nodes/approval_gate.py`, `api/admin_approvals.py` | "`interrupt()` pauses; the admin endpoint writes the decision, then `Command(resume)`." |
-| Enforcement in code, not prompts | The AI can't move money | M5 | `graph/nodes/execute_mock_refund.py`, `policy/refund_policy.py` | "There's no execute tool; the executor re-reads the approval row and refuses otherwise." |
-| Idempotent side effects on resume | Nodes re-run after an interrupt | M5 | `tools/request_refund.py` (upsert) | "Resume replays the node, so the insert is an upsert on (conversation, order)." |
-| Deterministic business rules | Refund policy as plain Python with an injectable clock | M5 | `policy/refund_policy.py` | "Rules decide eligibility; the LLM only collects the details." |
-| Escalation / handoff | Ticket with full transcript | M4 | `graph/nodes/escalate.py`, `tools/create_ticket.py` | "The transcript is built server-side, never by the model." |
+| Interrupts / human-in-the-loop | Refunds pause for an admin | M5 | `backend/src/supportops/graph/nodes/refund.py` (`approval_gate`), `refunds/decisions.py`, `api/approvals.py`, `graph/runner.py` (`resume`) | "`interrupt()` pauses; the decision is committed first, then `Command(resume)` wakes the thread, and the wake-up carries no decision." |
+| Enforcement in code, not prompts | The AI can't move money | M5 | `graph/nodes/refund.py` (`execute_mock_refund`), `refunds/service.py`, `refunds/policy.py` | "There's no execute tool; the executor re-reads the approval row and refuses otherwise, and only that function writes `executed`." |
+| Idempotent side effects on resume | Nodes re-run after an interrupt | M5 | `refunds/service.py` (`request_refund`, `complete_outcome`), `db/repositories/refunds.py`, migration `0006` (`uq_refunds_one_open`) | "Resume replays the node, so the insert is `ON CONFLICT DO NOTHING` on a partial unique index and the outcome is guarded by `completed_at`." |
+| One writer per conversation | A customer turn and an admin resume never overlap | M5 | `chat/lock.py`, `api/chat.py`, `refunds/decisions.py` | "A session advisory lock on its own `NullPool` connection: closing it frees the lock, and the pool can't starve." |
+| Deterministic business rules | Refund policy as plain Python with an injectable clock | M5 | `refunds/policy.py`, `refunds/templates.py` | "Rules decide eligibility; the LLM only collects the details, and every customer-facing refund message is a fixed template." |
+| Scoped admin on a shared demo | The demo admin sees one visitor's refunds | M5 | `auth/scope.py`, `auth/tokens.py` (`demo_customer_id`), `api/demo.py` | "A signed claim from the visitor's own session, never from the request, and it expires with the customer." |
+| Polling for a result another request produces | The customer sees the admin's decision without a push channel | M5 | `frontend/src/hooks/useConversationPoll.ts`, `frontend/src/pages/ChatPage.tsx`, `api/chat.py` (`GET /conversations/{id}`) | "The resume runs in the admin's request, so the customer's tab polls the `messages` table: 4 s, then 15 s, and at once on focus; a 429 never stops the timer." |
+| Approvals queue UI | Admin approves or rejects with a reason and can retry a half-finished decision | M5 | `frontend/src/components/admin/ApprovalsQueue.tsx`, `frontend/src/api/approvals.ts`, `frontend/src/pages/AdminPage.tsx` | "Everything customer-written renders as text; Retry repeats the saved decision, and the server is idempotent." |
+| Escalation / handoff | Ticket with full transcript | M4 | `graph/nodes/escalate.py`, `db/repositories/tickets.py` | "The transcript is built server-side, never by the model." |
 
 ## Safety and security
 
@@ -52,7 +56,7 @@
 |---|---|---|---|---|
 | Eval harness + golden datasets | Measured quality, regressions caught | M3, M8 | `eval/run.py`, `eval/datasets/retrieval.jsonl`, `eval/metrics.py`, `eval/llm_suite.py` | "Gold labels are doc + evidence snippet, so they survive re-chunking." |
 | Retrieval metrics (recall@k, MRR) | Retrieval measured separately from generation | M3 | `eval/metrics.py`, `eval/deterministic.py` | "If retrieval is wrong, no prompt fixes the answer, so I measure it first." |
-| Agent evals (trajectory, approvals) | Tool use and HITL correctness | M4–M5, M8 | `eval/metrics/actions.py` | "Approval correctness must be 100% and it's checked from the DB, not the text." |
+| Agent evals (trajectory, approvals) | Tool use and HITL correctness | M4–M5, M8 | `eval/actions.py`, `eval/datasets/actions.jsonl`, `eval/metrics.py` (`intent_accuracy`, `trajectory_match`, `approval_correctness`) | "Scripted LLM, real graph and database: approval correctness must be 100% and it's checked from the DB, not the text." |
 | Attack evals | Attack-block rate per category and layer | M6, M8 | `eval/metrics/attacks.py` | "Each attack has a machine-checkable success condition, so no judge is needed." |
 | LLM-as-judge (Ragas) | Faithfulness, answer relevancy | M8 | `eval/ragas_suite.py` | "Judge from a different provider, cached, on demand, because it's quota-heavy." |
 | CI eval gates | Regressions fail the PR | M8 | `.github/workflows/ci.yml`, `eval/thresholds.toml` | "Deterministic metrics gate every PR; judged ones are reported." |

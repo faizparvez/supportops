@@ -39,6 +39,7 @@ from supportops.db.engine import build_engine
 from supportops.db.repositories.orders import list_orders
 from supportops.db.session import tenant_session
 from supportops.demo.cleanup import purge_expired_demo_users
+from supportops.graph.runner import GraphRunner
 from supportops.main import create_app
 from supportops.seed.__main__ import main
 from supportops.seed.data import PLANLOOM, VELOURA
@@ -255,6 +256,7 @@ async def test_seeded_admins_have_the_right_upload_rights(
         "is_demo": False,
         "expires_at": None,
         "can_upload": True,
+        "can_return_to_customer": False,
     }
     assert (allowed.status_code, allowed.json()) == (200, str(VELOURA.id))
     assert refused.status_code == 403, "the demo admin can't upload"
@@ -407,7 +409,10 @@ async def test_one_ipv6_network_shares_the_cap_and_is_not_stored(
 
 # AC24 (R33: both conditions are needed; a past expiry alone doesn't make someone a demo user)
 async def test_cleanup_keeps_a_regular_user_with_a_past_expiry(
-    app_engine: AsyncEngine, two_tenants: TwoTenants, owner_conn: psycopg.Connection
+    app_engine: AsyncEngine,
+    two_tenants: TwoTenants,
+    owner_conn: psycopg.Connection,
+    graph_runner: GraphRunner,
 ) -> None:
     a, a1, now = two_tenants.a, two_tenants.a1, two_tenants.now
     with owner_conn.transaction():
@@ -418,7 +423,9 @@ async def test_cleanup_keeps_a_regular_user_with_a_past_expiry(
         assert changed.rowcount == 1
     before = snapshot(owner_conn, a.id)
 
-    assert await purge_expired_demo_users(app_engine, now) == 2, "one expired demo per tenant"
+    assert await purge_expired_demo_users(app_engine, now, graph_runner) == 2, (
+        "one expired demo per tenant"
+    )
 
     after = snapshot(owner_conn, a.id)
     expired = a.expired_demo

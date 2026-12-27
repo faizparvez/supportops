@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-11-28
 - **Revised:** 2026-11-28 (plan 02: one-click customer login creates an ephemeral demo customer; the demo admin cannot upload)
+- **Revised:** 2026-12-27 (spec 06: the token may carry an optional `demo_customer_id` claim, set only when "Try as admin" is pressed from a demo customer's session. An admin token with the claim ends no later than that customer's account. See "Demo-admin scope" below.)
 - **Revised:** 2026-12-20 (M1: the cookie settings are superseded by ADR-0024: same-origin SPA, `SameSite=Lax`, and a CSRF token bound to the session.)
 
 ## Context
@@ -45,6 +46,19 @@ Use **our own auth**:
 | CPU / Windows laptop | Negligible. |
 | Hiring signal | Shows an understanding of authN vs authZ and claims. |
 | Explainable | Every line is ours. |
+
+## Demo-admin scope (revised 2026-12-27)
+
+The demo admin is one shared seeded user, but its queue must not show other visitors' refunds. So the session token gains an optional `demo_customer_id` claim, and the decoder requires only `sub`, `tenant_id`, `role`, `jti`, `iat` and `exp`, so older tokens still decode. The claim is set from the visitor's current session cookie and never from the request body. `get_admin_scope` turns it into a scope:
+
+| Admin row `is_demo` | Claim | Customer check | Scope |
+| --- | --- | --- | --- |
+| false | any (ignored) | none | `tenant`: every approval in the tenant |
+| true | none | none | `none`: an empty queue; every decision is 404 |
+| true | set | exists in the tenant, `role = customer`, `is_demo`, not expired | `customer`: that customer's approvals only |
+| true | set | missing or expired | 401 (session refused) |
+
+The admin token's `exp` is the earliest of the normal lifetime, the admin's expiry and the customer's expiry, so a scope can't outlive the customer it names. Pressing "Try as admin" again from a demo-admin session keeps the claim; `POST /demo/back-to-customer` reissues the customer session (403 without a claim, 401 for an expired customer).
 
 ## Revisit when
 

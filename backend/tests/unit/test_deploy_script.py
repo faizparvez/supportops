@@ -41,6 +41,7 @@ VALID_APP_ENV = """\
 # DATABASE_URL=postgresql+psycopg://owner:commented-out@host/db
 APP_ENV='production'
 APP_DATABASE_URL='postgresql+psycopg://supportops_app:pw@db.example.test/supportops'
+CHECKPOINT_DATABASE_URL='postgresql+psycopg://supportops_app:pw@direct.example.test/supportops'
 JWT_SECRET='jwt-secret-for-tests-0123456789abcdef'
 IP_HASH_SECRET='ip-hash-secret-for-tests-0123456789'
 GROQ_API_KEY='groq-test'
@@ -333,6 +334,7 @@ def without(text: str, key: str) -> str:
         ),
         without(VALID_APP_ENV, "IP_HASH_SECRET"),
         without(VALID_APP_ENV, "APP_DATABASE_URL"),
+        without(VALID_APP_ENV, "CHECKPOINT_DATABASE_URL"),
         VALID_APP_ENV.replace("SPIKE_ENABLED='false'", "SPIKE_ENABLED='true'"),
         without(VALID_APP_ENV, "SPIKE_ENABLED"),
     ],
@@ -344,6 +346,7 @@ def without(text: str, key: str) -> str:
         "empty-jwt-secret",
         "no-ip-hash-secret",
         "no-app-database-url",
+        "no-checkpoint-database-url",
         "spike-enabled",
         "no-spike-enabled",
     ],
@@ -385,7 +388,13 @@ def test_unfilled_committed_example_is_refused_naming_every_key(deploy: Deploy) 
 
     assert run.returncode == EXIT_REFUSED, run.output
     assert run.calls == []
-    for key in ("APP_DATABASE_URL", "JWT_SECRET", "IP_HASH_SECRET", "GROQ_API_KEY"):
+    for key in (
+        "APP_DATABASE_URL",
+        "CHECKPOINT_DATABASE_URL",
+        "JWT_SECRET",
+        "IP_HASH_SECRET",
+        "GROQ_API_KEY",
+    ):
         assert key in run.output
 
 

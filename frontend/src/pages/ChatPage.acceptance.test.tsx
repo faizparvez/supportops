@@ -18,6 +18,7 @@ const CUSTOMER: UserInfo = {
   is_demo: true,
   expires_at: '2026-03-02T12:00:00Z',
   can_upload: false,
+  can_return_to_customer: false,
 }
 
 const STARTERS = ['How long do I have to return an item?', 'How long does delivery take?']
@@ -26,6 +27,7 @@ const SEND = 'POST /chat/conv-1/messages'
 
 const signedIn = {
   'GET /auth/me': () => Response.json(CUSTOMER),
+  'GET /conversations': () => Response.json([]),
   'POST /conversations': () =>
     Response.json({ id: 'conv-1', starter_questions: STARTERS }, { status: 201 }),
 }

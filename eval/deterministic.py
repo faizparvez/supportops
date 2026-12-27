@@ -1,4 +1,5 @@
-"""The deterministic suite: retrieval quality and abstention, with no LLM (spec 04, R16).
+"""The deterministic suite: retrieval quality, abstention and the action scenarios, with no real
+LLM (spec 04, R16; spec 06, R37).
 
 It resets the TEST database (downgrade base, upgrade head, seed), indexes the seed documents
 with the real bge-small model, then asks every golden question as Veloura, with the reranker
@@ -20,6 +21,7 @@ from alembic.config import Config
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from eval.actions import run_scenarios_on_database
 from eval.dataset import RetrievalCase, load_retrieval
 from eval.metrics import (
     abstention_scores,
@@ -37,6 +39,7 @@ from supportops.config import Settings, get_settings
 from supportops.db.engine import build_engine
 from supportops.db.models import Chunk, Document
 from supportops.db.session import tenant_session
+from supportops.graph.runner import setup_checkpoints
 from supportops.jobs.worker import Worker
 from supportops.retrieval.embedder import INDEX_MODEL_ID
 from supportops.retrieval.models import ModelCache
@@ -222,6 +225,9 @@ async def run_deterministic(settings: Settings) -> EvalResult:
     alembic = Config(str(ALEMBIC_INI))
     await asyncio.to_thread(command.downgrade, alembic, "base")
     await asyncio.to_thread(command.upgrade, alembic, "head")
+    # LangGraph's tables come from its own setup(), not Alembic, so `downgrade base` leaves them
+    # (and any rows) behind: create them if missing and empty them.
+    await setup_checkpoints(owner_url, truncate=True)
 
     owner = build_engine(owner_url)
     app = build_engine(app_url)
@@ -260,6 +266,13 @@ async def run_deterministic(settings: Settings) -> EvalResult:
                 rerank=settings.abstain_min_rerank_score, cosine=settings.abstain_min_cosine
             ),
         )
+        # The action scenarios (spec 06): scripted LLM, real graph, same seeded database.
+        actions = await run_scenarios_on_database(settings, app)
+        result.metrics.update(actions.metrics)
+        if actions.failures:
+            result.notes.append(
+                "Action scenarios that did not match: " + ", ".join(actions.failures)
+            )
     finally:
         await owner.dispose()
         await app.dispose()

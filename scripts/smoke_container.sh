@@ -20,6 +20,7 @@
 #   ONNX_THREADS  onnxruntime threads (default: 1, the value the M0b gate was set with)
 #   REPORT_ONLY   1 for report-only mode (default: 0)
 #   APP_DATABASE_URL  app-role DSN of the CI Postgres service (required; via --network host)
+#   CHECKPOINT_DATABASE_URL  same role for the graph runner's pool (optional; blank = no runner)
 # APP_ENV=development is passed explicitly: the image defaults to production, which would refuse
 # to start without JWT_SECRET and IP_HASH_SECRET.
 # Exit: gating mode non-zero on any failed check; report-only mode 0 once a row is written.
@@ -93,6 +94,7 @@ docker run -d --name "$NAME" --network host \
   -e ONNX_THREADS="$ONNX_THREADS" \
   -e HF_HUB_OFFLINE=1 \
   -e APP_DATABASE_URL="$APP_DATABASE_URL" \
+  -e CHECKPOINT_DATABASE_URL="${CHECKPOINT_DATABASE_URL:-}" \
   "$IMAGE" > /dev/null
 
 # Wait for /health 200 with "db":"ok". Fail early if the container stops (OOM kill or crash).

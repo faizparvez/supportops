@@ -131,3 +131,26 @@ def test_each_token_has_its_own_id() -> None:
     ids = {create_session_token(someone, SETTINGS, now)[1].jti for _ in range(3)}
 
     assert len(ids) == 3
+
+
+# R30 (a token from before the claim existed, or for a non-demo user, has no demo_customer_id)
+def test_tokens_without_the_demo_claim_decode() -> None:
+    payload = claims()
+    assert "demo_customer_id" not in payload
+
+    decoded = decode_session_token(sign(payload), SETTINGS)
+
+    assert decoded is not None and decoded.demo_customer_id is None
+
+
+# R30, AC38 (the admin token stops at whichever of the admin's or the customer's expiry is first)
+def test_demo_admin_token_is_cut_at_the_customers_expiry() -> None:
+    now = datetime.now(UTC).replace(microsecond=0)
+    admin, customer = user(), user(now + timedelta(minutes=30))
+
+    token, created = create_session_token(admin, SETTINGS, now, demo_customer=customer)
+
+    assert created.demo_customer_id == customer.id
+    assert created.exp - created.iat == 30 * 60
+    decoded = decode_session_token(token, SETTINGS)
+    assert decoded is not None and decoded.demo_customer_id == customer.id

@@ -102,6 +102,8 @@ Open <http://localhost:5173/app/> (`/` redirects there: the SPA lives under `/ap
 
 The chat needs `GROQ_API_KEY` (and, for the fallback, `GOOGLE_API_KEY`) in `.env`; without a Groq key `POST /chat/...` answers 503. Open the chat from the orders page (`/app/chat`).
 
+**Refund approvals.** Ask the chat for a refund (for example "refund VO-10023, wrong size"). If the policy allows it, the chat shows "Awaiting review" and its input is disabled. Press "Review as admin" to open the admin page, which lists only your own pending refunds; give a reason and approve or reject. "Back to my chat" returns to your customer session. The chat polls the saved messages (every 4 s, every 15 s after 3 minutes, and at once when the tab regains focus) and shows the outcome when it arrives. A reload reopens your newest open conversation. If a decision was saved but the customer wasn't told (the row shows Retry), Retry repeats the saved decision.
+
 Check the API with `curl localhost:8000/health`. It returns `{"status":"ok","db":"ok"}`. The `db` field is `"not_configured"` while `APP_DATABASE_URL` is blank, and `"error"` if the database can't be reached within ~5 s.
 
 ## Test and lint
@@ -133,6 +135,9 @@ venv/Scripts/python -m eval.run --suite llm --ids ret-001,ret-002,una-001
 
 # Live check of every configured answer model (local only, never in CI): one tiny call each.
 venv/Scripts/python scripts/smoke_llm_chain.py
+# The structured-output check (classifier and refund-details prompts, one real call each on the
+# smallest Groq model). Local only: it refuses when CI is set and exits 2 without GROQ_API_KEY.
+venv/Scripts/python scripts/smoke_llm_chain.py --structured
 ```
 
 **Integration tests** (`backend/tests/integration/`) need a real Postgres. They run when `TEST_DATABASE_URL` and `TEST_APP_DATABASE_URL` are set. Point both at the Neon **`test`** branch, never `dev`, because the tests migrate down and up and empty the tables. Without them they are skipped. CI always runs them, against a `pgvector/pgvector:pg17` service container, plus a few that need a superuser. CI also counts rows that crossed a tenant boundary and fails unless the count is 0.
@@ -142,6 +147,12 @@ venv/Scripts/python scripts/smoke_llm_chain.py
 ```bash
 venv/Scripts/python -m alembic -c backend/alembic.ini upgrade head
 venv/Scripts/python -m alembic -c backend/alembic.ini revision -m "add tenants"   # new empty revision
+```
+
+LangGraph's checkpoint tables are created by its own setup, not by Alembic. Run it after every `upgrade head` (it is safe to repeat), and again after upgrading `langgraph-checkpoint-postgres`:
+
+```bash
+venv/Scripts/python -m supportops.graph.setup    # owner role (DATABASE_URL): creates the tables, grants the app role
 ```
 
 The URL comes from `DATABASE_URL`, never from `alembic.ini`. Production (`prod`) is migrated from the laptop **before** the feature that needs it is merged: see the runbook's [Migrations before merge](docs/runbook-azure-vm.md#migrations-before-merge).

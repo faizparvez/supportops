@@ -2,19 +2,22 @@
 
 import math
 from datetime import datetime
+from uuid import UUID
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
+from supportops.auth.scope import is_usable_demo_customer
 from supportops.db.models import Tenant, User
 from supportops.db.repositories.orders import copy_orders
 from supportops.db.repositories.tenants import get_tenant_by_slug
 from supportops.db.repositories.users import (
     create_demo_customer,
+    get_user,
     get_user_by_email,
     recent_demo_signups,
 )
-from supportops.db.session import set_tenant, transaction
+from supportops.db.session import set_tenant, tenant_session, transaction
 from supportops.demo.constants import (
     CAP_WINDOW,
     DEMO_ADMIN_EMAIL,
@@ -76,6 +79,19 @@ async def get_demo_admin(engine: AsyncEngine) -> tuple[Tenant, User]:
     if admin is None:
         raise SeedDataMissing
     return tenant, admin
+
+
+async def find_live_demo_customer(
+    engine: AsyncEngine, tenant_id: UUID, customer_id: UUID, now: datetime
+) -> User | None:
+    """The demo customer with this id if they still exist and haven't expired, else None.
+
+    Why: a demo admin's scope names a customer, and that name is only trusted while the
+    customer is live (R30, AC38).
+    """
+    async with tenant_session(engine, tenant_id) as session:
+        customer = await get_user(session, tenant_id, customer_id)
+    return customer if is_usable_demo_customer(customer, now) else None
 
 
 async def _enter_veloura(session: AsyncSession) -> Tenant:

@@ -9,10 +9,10 @@ import math
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Protocol
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 
-from supportops.db.models import Message
 from supportops.retrieval.retriever import RetrievedChunk
 
 # A constant: no tenant or customer data, so it can't be changed by anything a user sends.
@@ -41,6 +41,34 @@ def estimate_tokens(text: str) -> int:
     return math.ceil(len(text) / 3)
 
 
+class HistoryEntry(Protocol):
+    """Anything with a role and text: a `messages` row, or a `HistoryMessage` made from the
+    graph's LangChain messages, so one prompt builder serves both."""
+
+    @property
+    def role(self) -> str: ...
+
+    @property
+    def content(self) -> str: ...
+
+
+@dataclass(frozen=True)
+class HistoryMessage:
+    """A plain role/content pair, for history that doesn't come from the database."""
+
+    role: str
+    content: str
+
+
+def history_from_messages(messages: Sequence[BaseMessage]) -> list[HistoryMessage]:
+    """Turn LangChain messages (the graph's state) into history entries for `build_prompt`."""
+    return [
+        HistoryMessage(role="assistant" if m.type == "ai" else "user", content=str(m.content))
+        for m in messages
+        if m.type in ("human", "ai")
+    ]
+
+
 @dataclass(frozen=True)
 class Prompt:
     """The messages to send, which chunk each label stands for, and the estimated size."""
@@ -64,7 +92,7 @@ def _final_message(chunks: Sequence[RetrievedChunk], question: str) -> str:
     return f"<context>\n{passages}\n</context>\n\nCustomer question: {_escape(question)}"
 
 
-def _history_message(message: Message) -> BaseMessage:
+def _history_message(message: HistoryEntry) -> BaseMessage:
     content = _escape(message.content)
     if message.role == "assistant":
         return AIMessage(content=content)
@@ -73,7 +101,7 @@ def _history_message(message: Message) -> BaseMessage:
 
 def build_prompt(
     chunks: Sequence[RetrievedChunk],
-    history: Sequence[Message],
+    history: Sequence[HistoryEntry],
     question: str,
     *,
     history_max_tokens: int,
@@ -85,7 +113,7 @@ def build_prompt(
     history goes first (oldest first), then chunks (lowest rank first), never below one chunk.
     Labels are assigned after trimming, so they are always 1..n.
     """
-    past: list[Message] = []
+    past: list[HistoryEntry] = []
     used = 0
     for message in reversed(list(history)[-HISTORY_MESSAGES:]):
         cost = estimate_tokens(_escape(message.content))

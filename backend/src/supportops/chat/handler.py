@@ -8,7 +8,7 @@ linear handler with a graph; the pieces it calls stay.
 import contextlib
 import logging
 import time
-from collections.abc import AsyncGenerator, Callable, Mapping
+from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -33,7 +33,7 @@ from supportops.chat.events import (
     TokenEvent,
 )
 from supportops.chat.ownership import OwnedConversation
-from supportops.chat.prompt import HISTORY_MESSAGES, build_prompt
+from supportops.chat.prompt import HISTORY_MESSAGES, HistoryEntry, build_prompt
 from supportops.chat.services import ChatServices
 from supportops.config import Settings
 from supportops.db.repositories.conversations import touch_conversation
@@ -65,15 +65,23 @@ class TurnRequest:
 
 @dataclass
 class TurnResult:
-    """The outcome, for the eval and tests, without parsing events."""
+    """The outcome, for the eval, tests and the graph, without parsing events."""
 
     abstained: bool = False
     reason: AbstainReason | None = None
     message_id: UUID | None = None
     llm_call_id: UUID | None = None
+    # The saved assistant text, so the graph can mirror it into its state.
+    text: str = ""
+    # The human offer was shown (the answer abstained), so a bare "yes" next turn means escalate.
+    human_offered: bool = False
+    # An error event was sent, so the caller must not send `done`.
+    failed: bool = False
 
 
-def _error(code: ErrorCode) -> ErrorEvent:
+def _error(code: ErrorCode, result: TurnResult | None = None) -> ErrorEvent:
+    if result is not None:
+        result.failed = True
     return ErrorEvent(code=code, message=ERROR_MESSAGES[code])
 
 
@@ -87,28 +95,74 @@ async def answer_turn(
     result: TurnResult | None = None,
 ) -> AsyncGenerator[ChatEvent]:
     """Answer one customer message, yielding token → (citation… | replace) → suggestions → done,
-    or a single error event. No assistant message is saved unless the turn completes."""
+    or a single error event. No assistant message is saved unless the turn completes.
+
+    The M3 entry point: read history, save the question, then answer from the documents. The
+    graph's `rag_answer` node calls `answer_from_documents` directly, with history from state.
+    """
     result = result if result is not None else TurnResult()
+    conversation = request.conversation
+    try:
+        async with tenant_session(engine, conversation.tenant_id) as session:
+            # History first, so the message being answered isn't part of it (R37).
+            history = await recent_messages(
+                session, conversation.tenant_id, conversation.id, limit=HISTORY_MESSAGES
+            )
+            await add_message(
+                session,
+                conversation.tenant_id,
+                conversation.id,
+                role="user",
+                content=request.content,
+            )
+    except Exception:
+        logger.exception("Chat turn failed before the model call")
+        yield _error("internal", result)
+        return
+    # aclosing: if the caller closes this generator (a client disconnect), the inner one must be
+    # closed at once too, so its shielded cleanup releases the budget (R42) before we return.
+    answer = answer_from_documents(
+        request,
+        history,
+        engine=engine,
+        settings=settings,
+        services=services,
+        clock=clock,
+        result=result,
+    )
+    async with contextlib.aclosing(answer) as events:
+        async for event in events:
+            yield event
+
+
+async def answer_from_documents(
+    request: TurnRequest,
+    history: Sequence[HistoryEntry],
+    *,
+    engine: AsyncEngine,
+    settings: Settings,
+    services: ChatServices,
+    clock: Callable[[], datetime],
+    result: TurnResult,
+) -> AsyncGenerator[ChatEvent]:
+    """Retrieve, abstain in code if retrieval is weak, otherwise stream from the model chain,
+    check the citations and save one assistant message.
+
+    The question is already saved and `history` excludes it. Fills `result`: generators can't
+    return a value, and the graph needs `human_offered` and `failed` afterwards.
+    """
     conversation = request.conversation
     tenant_id = conversation.tenant_id
     tracker: LlmCallTracker | None = None
     try:
         try:
-            async with tenant_session(engine, tenant_id) as session:
-                # History first, so the message being answered isn't part of it (R37).
-                history = await recent_messages(
-                    session, tenant_id, conversation.id, limit=HISTORY_MESSAGES
-                )
-                await add_message(
-                    session, tenant_id, conversation.id, role="user", content=request.content
-                )
             retriever = await ChunkRetriever.for_principal(
                 request.principal, engine, services.models, settings
             )
             chunks = await retriever.retrieve(request.content)
         except Exception:
             logger.exception("Chat turn failed before the model call")
-            yield _error("internal")
+            yield _error("internal", result)
             return
 
         thresholds = Thresholds(
@@ -123,9 +177,9 @@ async def answer_turn(
                 message_id = await _save_answer(engine, request, text, [])
             except Exception:
                 logger.exception("Saving an abstention failed")
-                yield _error("internal")
+                yield _error("internal", result)
                 return
-            _fill(result, abstained=True, reason=reason, message_id=message_id)
+            _fill(result, abstained=True, reason=reason, message_id=message_id, text=text)
             yield TokenEvent(text=text)
             for event in _finish(request, message_id, reason):
                 yield event
@@ -155,16 +209,16 @@ async def answer_turn(
                     pieces.append(text)
                     yield TokenEvent(text=text)
         except BudgetExhausted:
-            yield _error("budget_exhausted")
+            yield _error("budget_exhausted", result)
             return
         except ProviderError:
-            yield _error("provider_error")
+            yield _error("provider_error", result)
             return
         except Exception:
             # Building the chain (first turn) or writing the `ok` row can fail outside the
             # provider; without this the stream would end with no error event (R41).
             logger.exception("Chat turn failed during the model call")
-            yield _error("internal")
+            yield _error("internal", result)
             return
         result.llm_call_id = tracker.call_id
 
@@ -179,10 +233,10 @@ async def answer_turn(
                 )
         except Exception:
             logger.exception("Saving the answer failed")
-            yield _error("internal")
+            yield _error("internal", result)
             return
         if check.passed:
-            _fill(result, abstained=False, reason=None, message_id=message_id)
+            _fill(result, abstained=False, reason=None, message_id=message_id, text=check.text)
             for citation in check.cited:
                 yield CitationEvent(
                     label=citation.label,
@@ -194,8 +248,15 @@ async def answer_turn(
             final_reason: AbstainReason | None = None
         else:
             # The rejected answer is never saved; the client swaps its text (R34).
-            _fill(result, abstained=True, reason="citation_check", message_id=message_id)
-            yield ReplaceEvent(text=abstain_message(request.tenant_name), reason="citation_check")
+            replacement = abstain_message(request.tenant_name)
+            _fill(
+                result,
+                abstained=True,
+                reason="citation_check",
+                message_id=message_id,
+                text=replacement,
+            )
+            yield ReplaceEvent(text=replacement, reason="citation_check")
             final_reason = "citation_check"
         for event in _finish(request, message_id, final_reason):
             yield event
@@ -212,9 +273,16 @@ async def answer_turn(
 
 
 def _fill(
-    result: TurnResult, *, abstained: bool, reason: AbstainReason | None, message_id: UUID
+    result: TurnResult,
+    *,
+    abstained: bool,
+    reason: AbstainReason | None,
+    message_id: UUID,
+    text: str,
 ) -> None:
     result.abstained, result.reason, result.message_id = abstained, reason, message_id
+    result.text = text
+    result.human_offered = abstained  # _finish shows the human offer exactly when abstained
 
 
 def _finish(

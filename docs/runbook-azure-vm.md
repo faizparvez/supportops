@@ -436,6 +436,8 @@ venv/Scripts/python -m alembic -c backend/alembic.ini upgrade head
 exit   # close this shell: it holds the owner URL
 ```
 
+**Spec 06 migrations.** Phase B adds `0005` (the `tickets` and `tool_calls` tables, and wider `llm_calls.role` and `rate_counters.scope` checks). It only adds tables and widens CHECKs, so the old image keeps working while `prod` is ahead of it. Phase C adds `0006` (`refunds`, `approvals`), the same way.
+
 **Head check before merging.** In a new shell, the same way, `prod`'s current revision must equal the branch's head:
 
 ```bash
@@ -445,6 +447,24 @@ venv/Scripts/python -m alembic -c backend/alembic.ini heads     # the branch's h
 venv/Scripts/python -m alembic -c backend/alembic.ini current   # prod: must print the same id, "(head)"
 exit
 ```
+
+**Checkpoint tables (spec 06, ADR-0026).** LangGraph's tables are not Alembic's, so a second owner-role step follows the migration, in the same shell and also before the merge. It is safe to rerun, and it must be rerun after any upgrade of `langgraph-checkpoint-postgres`:
+
+```bash
+# laptop, Git Bash, repo root, on the feature branch (same owner-URL shell as above)
+venv/Scripts/python -m supportops.graph.setup
+```
+
+The release also needs `CHECKPOINT_DATABASE_URL` in the VM's `app.env`: the `supportops_app` role on `prod`'s **direct** (non-pooled) host, same format as `APP_DATABASE_URL`. `deploy/deploy.sh` refuses a secrets file without it, so the new script must be on the VM before the merge. Copy it as in section 6, "Copying the deploy files", then compare hashes:
+
+```bash
+# laptop, repo root
+sha256sum deploy/deploy.sh
+# VM, as azureuser: the two hashes must be identical
+cd /opt/supportops && sha256sum deploy.sh
+```
+
+Order, all before the merge: migrations, `graph.setup`, `CHECKPOINT_DATABASE_URL` in `app.env`, `deploy.sh` copied and checked. Then merge.
 
 ### Manual checks
 

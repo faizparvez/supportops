@@ -54,6 +54,7 @@ async def test_login_gives_a_session_with_role_and_tenant(api_app: FastAPI) -> N
         "is_demo": False,
         "expires_at": None,
         "can_upload": True,
+        "can_return_to_customer": False,
     }
     assert (response.status_code, response.json()) == (200, expected)
     assert me.json() == expected

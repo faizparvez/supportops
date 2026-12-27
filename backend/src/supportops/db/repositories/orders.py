@@ -14,15 +14,50 @@ from sqlalchemy.orm import selectinload
 from supportops.db.models import Order, OrderItem
 
 
-async def list_orders(session: AsyncSession, tenant_id: UUID, customer_id: UUID) -> list[Order]:
-    """Return the customer's orders with their items loaded, newest first."""
+async def list_orders(
+    session: AsyncSession,
+    tenant_id: UUID,
+    customer_id: UUID,
+    *,
+    status: str | None = None,
+    limit: int | None = None,
+) -> list[Order]:
+    """Return the customer's orders with their items loaded, newest first.
+
+    `status` and `limit` serve the chat's `list_orders` tool; the orders page passes neither.
+    """
     query = (
         select(Order)
         .where(Order.tenant_id == tenant_id, Order.customer_id == customer_id)
         .options(selectinload(Order.items))
         .order_by(Order.placed_at.desc(), Order.order_number.desc())
     )
+    if status is not None:
+        query = query.where(Order.status == status)
+    if limit is not None:
+        query = query.limit(limit)
     return list((await session.execute(query)).scalars())
+
+
+async def get_order_by_number(
+    session: AsyncSession, tenant_id: UUID, customer_id: UUID, order_number: str
+) -> Order | None:
+    """One of the customer's orders by its number, or None.
+
+    Order numbers repeat across customers and tenants (every demo customer has VO-10023), so the
+    customer filter is what makes this lookup safe, and the same None covers "no such order",
+    "someone else's order" and "another tenant's order" (R8).
+    """
+    query = (
+        select(Order)
+        .where(
+            Order.tenant_id == tenant_id,
+            Order.customer_id == customer_id,
+            Order.order_number == order_number,
+        )
+        .options(selectinload(Order.items))
+    )
+    return (await session.execute(query)).scalars().first()
 
 
 async def copy_orders(
@@ -66,3 +101,19 @@ async def copy_orders(
         )
     await session.flush()
     return len(samples)
+
+
+async def get_order(
+    session: AsyncSession, tenant_id: UUID, customer_id: UUID, order_id: UUID
+) -> Order | None:
+    """One of the customer's orders by id, or None.
+
+    For code that already holds an order id from a row it trusts (a refund), when it needs the
+    order number and currency for a message. The customer filter applies here too (R13).
+    """
+    query = (
+        select(Order)
+        .where(Order.tenant_id == tenant_id, Order.customer_id == customer_id, Order.id == order_id)
+        .options(selectinload(Order.items))
+    )
+    return (await session.execute(query)).scalars().first()

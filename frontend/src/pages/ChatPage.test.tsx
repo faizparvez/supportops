@@ -11,6 +11,7 @@ const CUSTOMER: UserInfo = {
   is_demo: true,
   expires_at: '2026-03-02T12:00:00Z',
   can_upload: false,
+  can_return_to_customer: false,
 }
 
 const STARTERS = [
@@ -71,6 +72,7 @@ function streamOf(...events: string[]) {
 
 const signedIn = {
   'GET /auth/me': () => Response.json(CUSTOMER),
+  'GET /conversations': () => Response.json([]),
   'POST /conversations': () => Response.json(STARTED, { status: 201 }),
 }
 
@@ -307,5 +309,189 @@ describe('ChatPage', () => {
 
     expect(await screen.findByText(/help@veloura\.example/)).toBeInTheDocument()
     await waitFor(() => expect(vi.mocked(fetch).mock.calls).toHaveLength(requests))
+  })
+})
+
+const summary = (id: string, status: string) => ({
+  id,
+  status,
+  created_at: '2026-03-01T10:00:00Z',
+  updated_at: '2026-03-01T10:00:00Z',
+})
+
+const saved = (id: string, role: string, content: string) => ({
+  id,
+  role,
+  content,
+  citations: [],
+  created_at: '2026-03-01T10:00:00Z',
+})
+
+const detail = (id: string, status: string, ...messages: ReturnType<typeof saved>[]) => ({
+  id,
+  status,
+  starter_questions: STARTERS,
+  messages,
+})
+
+const REFUND_ASK = 'Refund VO-10023, wrong size'
+const AWAITING_TEXT = 'Your refund request is waiting for review.'
+const awaitingMessages = [
+  saved('m1', 'user', REFUND_ASK),
+  saved('m2', 'assistant', AWAITING_TEXT),
+]
+
+describe('ChatPage reload, reopen and review', () => {
+  it('opens the awaiting conversation, not the newer closed one, and creates none (AC32)', async () => {
+    const calls = stubApi({
+      'GET /auth/me': () => Response.json(CUSTOMER),
+      'GET /conversations': () =>
+        Response.json([summary('conv-new', 'closed'), summary('conv-old', 'awaiting_approval')]),
+      'GET /conversations/conv-old': () =>
+        Response.json(detail('conv-old', 'awaiting_approval', ...awaitingMessages)),
+    })
+    renderApp('/app/chat')
+
+    expect(await screen.findByText(AWAITING_TEXT)).toBeInTheDocument()
+    expect(calls).not.toContain('POST /conversations')
+  })
+
+  it('creates a conversation when none is open', async () => {
+    const calls = stubApi({
+      ...signedIn,
+      'GET /conversations': () => Response.json([summary('conv-x', 'closed')]),
+    })
+    renderApp('/app/chat')
+
+    await screen.findByRole('button', { name: STARTERS[0] })
+    expect(calls).toContain('POST /conversations')
+  })
+
+  it('shows the saved messages after a remount (AC24)', async () => {
+    stubApi({
+      'GET /auth/me': () => Response.json(CUSTOMER),
+      'GET /conversations': () => Response.json([summary('conv-1', 'active')]),
+      'GET /conversations/conv-1': () =>
+        Response.json(
+          detail('conv-1', 'active', saved('m1', 'user', 'Hi there'), saved('m2', 'assistant', 'Hello!')),
+        ),
+    })
+    renderApp('/app/chat')
+
+    expect(await screen.findByText('Hello!')).toBeInTheDocument()
+    expect(screen.getByText('Hi there')).toBeInTheDocument()
+    expect(input()).toBeEnabled()
+  })
+
+  it('shows "awaiting review" with the input disabled for an awaiting status', async () => {
+    stubApi({
+      'GET /auth/me': () => Response.json(CUSTOMER),
+      'GET /conversations': () => Response.json([summary('conv-1', 'awaiting_approval')]),
+      'GET /conversations/conv-1': () =>
+        Response.json(detail('conv-1', 'awaiting_approval', ...awaitingMessages)),
+    })
+    renderApp('/app/chat')
+
+    expect(await screen.findByText('Awaiting review')).toBeInTheDocument()
+    expect(input()).toBeDisabled()
+  })
+
+  it('shows "awaiting review" after an awaiting_approval event, then the outcome by polling', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      let polls = 0
+      stubApi({
+        ...signedIn,
+        [SEND]: () =>
+          streamOf(
+            event('token', { text: AWAITING_TEXT }),
+            event('awaiting_approval', {}),
+          ),
+        'GET /conversations/conv-1': () =>
+          Response.json(
+            ++polls < 2
+              ? detail('conv-1', 'awaiting_approval', ...awaitingMessages)
+              : detail(
+                  'conv-1',
+                  'active',
+                  ...awaitingMessages,
+                  saved('m3', 'assistant', 'Your refund was approved <script>x</script>'),
+                ),
+          ),
+      })
+      renderApp('/app/chat')
+      fireEvent.change(await screen.findByRole('textbox', { name: 'Your question' }), {
+        target: { value: REFUND_ASK },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+
+      expect(await screen.findByText('Awaiting review')).toBeInTheDocument()
+      expect(input()).toBeDisabled()
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000)
+      })
+      expect(screen.getByText('Awaiting review')).toBeInTheDocument()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000)
+      })
+
+      // The outcome is text: the <script> is shown, not run or parsed (AC37).
+      expect(
+        await screen.findByText('Your refund was approved <script>x</script>'),
+      ).toBeInTheDocument()
+      expect(document.querySelector('script')).toBeNull()
+      expect(screen.queryByText('Awaiting review')).not.toBeInTheDocument()
+      expect(input()).toBeEnabled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('says the assistant is still answering on a 409 busy', async () => {
+    stubApi({
+      ...signedIn,
+      [SEND]: () => Response.json({ detail: 'conversation_busy' }, { status: 409 }),
+    })
+    renderApp('/app/chat')
+
+    await ask(STARTERS[0])
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('still answering, try again')
+  })
+
+  it('switches to awaiting review on a 409 awaiting_approval', async () => {
+    stubApi({
+      ...signedIn,
+      [SEND]: () => Response.json({ detail: 'awaiting_approval' }, { status: 409 }),
+      'GET /conversations/conv-1': () =>
+        Response.json(detail('conv-1', 'awaiting_approval', ...awaitingMessages)),
+    })
+    renderApp('/app/chat')
+
+    await ask(STARTERS[0])
+
+    expect(await screen.findByText('Awaiting review')).toBeInTheDocument()
+    expect(input()).toBeDisabled()
+  })
+
+  it('"Review as admin" switches to the admin page', async () => {
+    const admin = { ...CUSTOMER, role: 'admin', can_return_to_customer: true }
+    let session: UserInfo = CUSTOMER
+    stubApi({
+      ...signedIn,
+      'GET /auth/me': () => Response.json(session),
+      'POST /demo/admin': () => {
+        session = admin as UserInfo
+        return Response.json(admin)
+      },
+      'GET /documents': () => Response.json([]),
+      'GET /admin/approvals': () => Response.json([]),
+    })
+    renderApp('/app/chat')
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Review as admin' }))
+
+    expect(await screen.findByRole('heading', { name: 'Refund approvals' })).toBeInTheDocument()
   })
 })

@@ -16,7 +16,7 @@ The design and build order live in four docs. Read the relevant one before start
 
 ## Current state
 
-M0a, M0b, M1, M2 (slim) and M3 done. M1: `tenants`, `users`, `orders` and `order_items` with forced RLS, JWT cookie sessions with CSRF, one-click demo login, seeder, demo-user cleanup, SPA login and orders pages. M2: `documents`, `chunks` and `jobs` with forced RLS, Markdown and PDF upload, a `SKIP LOCKED` ingestion worker (`supportops.jobs`) with leases and fenced completion, bge-small embeddings, seeded policy documents, and the admin document list. M3: `conversations`, `messages`, `llm_calls` (forced RLS) and `rate_counters`; hybrid search (pgvector + full-text, RRF) with a MiniLM rerank; a three-Groq-model chain with a Gemini fallback, each model behind a daily token and request pool; a grounded prompt with a citation check in code and abstention with a human offer; `POST /conversations` and an SSE `POST /chat/{id}/messages`; per-IP chat and login limits; the SPA chat page; the golden set with a deterministic eval in CI and a local LLM eval. Feature 05 (Azure deploy) is also done and live at https://supportops.me. See Commands below. The stack is recorded in `docs/adr/` (index: `docs/adr/README.md`). Summary:
+M0a, M0b, M1, M2 (slim), M3, M4 and M5 done. M1: `tenants`, `users`, `orders` and `order_items` with forced RLS, JWT cookie sessions with CSRF, one-click demo login, seeder, demo-user cleanup, SPA login and orders pages. M2: `documents`, `chunks` and `jobs` with forced RLS, Markdown and PDF upload, a `SKIP LOCKED` ingestion worker (`supportops.jobs`) with leases and fenced completion, bge-small embeddings, seeded policy documents, and the admin document list. M3: `conversations`, `messages`, `llm_calls` (forced RLS) and `rate_counters`; hybrid search (pgvector + full-text, RRF) with a MiniLM rerank; a three-Groq-model chain with a Gemini fallback, each model behind a daily token and request pool; a grounded prompt with a citation check in code and abstention with a human offer; `POST /conversations` and an SSE `POST /chat/{id}/messages`; per-IP chat and login limits; the SPA chat page; the golden set with a deterministic eval in CI and a local LLM eval. M4: a LangGraph conversation graph (intent routing, order lookup tools, tickets, escalation) with Postgres checkpoints behind an ownership guard. M5: refunds with a policy check in code, a human approval that pauses the graph, a decision-first resume under a per-conversation lock, a demo-admin scope, the approvals queue, chat polling, and an action eval in CI. Feature 05 (Azure deploy) is also done and live at https://supportops.me. See Commands below. The stack is recorded in `docs/adr/` (index: `docs/adr/README.md`). Summary:
 
 - **Backend:** Python 3.13 + uv, FastAPI, SQLAlchemy 2 async + Alembic, psycopg 3.
 - **Frontend:** Vite + React + TypeScript SPA.
@@ -126,6 +126,9 @@ venv/Scripts/python -m eval.run --suite llm --model openai/gpt-oss-120b --allow-
 
 # Live check of every configured answer model (local only, never in CI): one tiny call each.
 venv/Scripts/python scripts/smoke_llm_chain.py
+# The structured-output check (classifier and refund-details prompts, one real call each on the
+# smallest Groq model). Local only: it refuses when CI is set and exits 2 without GROQ_API_KEY.
+venv/Scripts/python scripts/smoke_llm_chain.py --structured
 ```
 
 - Tests read `TEST_DATABASE_URL` and `TEST_APP_DATABASE_URL` (Neon `test` branch), never the dev URLs: `backend/tests/conftest.py` swaps them in, because integration tests migrate down and up.

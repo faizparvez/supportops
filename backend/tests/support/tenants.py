@@ -26,12 +26,17 @@ TENANT_TABLES = (
     "conversations",
     "messages",
     "llm_calls",
+    "tickets",
+    "tool_calls",
+    "refunds",
+    "approvals",
 )
 # TRUNCATE ignores RLS and must name every table that references tenants, plus rate_counters
 # (no tenant), so every test starts with empty limits.
 ALL_TABLES = (
     "tenants, users, orders, order_items, documents, chunks, jobs,"
-    " conversations, messages, llm_calls, rate_counters"
+    " conversations, messages, llm_calls, tickets, tool_calls, refunds, approvals,"
+    " rate_counters"
 )
 SHARED_EMAIL = "sam@customer.example"
 SHARED_IP_HASH = "f" * 64
@@ -78,11 +83,16 @@ class SeededDocument:
 
 @dataclass(frozen=True)
 class SeededConversation:
-    """One conversation of the tenant's first customer, with one message and one LLM call."""
+    """The tenant's first customer's conversation, with a message, LLM call, ticket, tool call,
+    and a `requested` refund of their first order with its `pending` approval."""
 
     id: UUID
     message_id: UUID
     llm_call_id: UUID
+    ticket_id: UUID
+    tool_call_id: UUID
+    refund_id: UUID
+    approval_id: UUID
 
 
 @dataclass(frozen=True)
@@ -125,6 +135,10 @@ class SeededTenant:
             "conversations": {self.conversation.id},
             "messages": {self.conversation.message_id},
             "llm_calls": {self.conversation.llm_call_id},
+            "tickets": {self.conversation.ticket_id},
+            "tool_calls": {self.conversation.tool_call_id},
+            "refunds": {self.conversation.refund_id},
+            "approvals": {self.conversation.approval_id},
         }[table]
 
 
@@ -243,7 +257,15 @@ def _insert_tenant(
     insert_job(
         conn, job_id=document.job_id, tenant_id=tenant_id, document_id=document.id, status="done"
     )
-    conversation = SeededConversation(id=uuid4(), message_id=uuid4(), llm_call_id=uuid4())
+    conversation = SeededConversation(
+        id=uuid4(),
+        message_id=uuid4(),
+        llm_call_id=uuid4(),
+        ticket_id=uuid4(),
+        tool_call_id=uuid4(),
+        refund_id=uuid4(),
+        approval_id=uuid4(),
+    )
     insert_conversation(
         conn, conversation_id=conversation.id, tenant_id=tenant_id, customer_id=customers[0].id
     )
@@ -258,6 +280,34 @@ def _insert_tenant(
         llm_call_id=conversation.llm_call_id,
         tenant_id=tenant_id,
         conversation_id=conversation.id,
+    )
+    insert_ticket(
+        conn,
+        ticket_id=conversation.ticket_id,
+        tenant_id=tenant_id,
+        conversation_id=conversation.id,
+        customer_id=customers[0].id,
+    )
+    insert_tool_call(
+        conn,
+        tool_call_id=conversation.tool_call_id,
+        tenant_id=tenant_id,
+        conversation_id=conversation.id,
+    )
+    insert_refund(
+        conn,
+        refund_id=conversation.refund_id,
+        tenant_id=tenant_id,
+        conversation_id=conversation.id,
+        order_id=customers[0].orders[0].id,
+        customer_id=customers[0].id,
+    )
+    insert_approval(
+        conn,
+        approval_id=conversation.approval_id,
+        tenant_id=tenant_id,
+        conversation_id=conversation.id,
+        refund_id=conversation.refund_id,
     )
     return SeededTenant(
         id=tenant_id,
@@ -435,6 +485,82 @@ def insert_llm_call(
         " prompt_tokens, completion_tokens, usage_reported, latency_ms, status)"
         " VALUES (%s, %s, %s, 'answer', 'groq', %s, 1200, 80, true, 900, 'ok')",
         (llm_call_id, tenant_id, conversation_id, SHARED_LLM_MODEL),
+    )
+
+
+def insert_ticket(
+    conn: psycopg.Connection,
+    *,
+    ticket_id: UUID,
+    tenant_id: UUID,
+    conversation_id: UUID,
+    customer_id: UUID,
+    category: str = "complaint",
+) -> None:
+    """Insert one open ticket with the shared summary; separate IDs let a test mix tenants."""
+    conn.execute(
+        "INSERT INTO tickets (id, tenant_id, conversation_id, customer_id, category, summary,"
+        " transcript) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+        (
+            ticket_id,
+            tenant_id,
+            conversation_id,
+            customer_id,
+            category,
+            SHARED_MESSAGE,
+            f"user: {SHARED_MESSAGE}",
+        ),
+    )
+
+
+def insert_tool_call(
+    conn: psycopg.Connection,
+    *,
+    tool_call_id: UUID,
+    tenant_id: UUID,
+    conversation_id: UUID,
+    tool_name: str = "lookup_order",
+) -> None:
+    """Insert one successful tool call for VO-10001; separate IDs let a test mix tenants."""
+    conn.execute(
+        "INSERT INTO tool_calls (id, tenant_id, conversation_id, tool_name, args, result_summary,"
+        " status, latency_ms) VALUES (%s, %s, %s, %s, %s::jsonb, 'found VO-10001', 'ok', 12)",
+        (tool_call_id, tenant_id, conversation_id, tool_name, '{"order_number": "VO-10001"}'),
+    )
+
+
+def insert_refund(
+    conn: psycopg.Connection,
+    *,
+    refund_id: UUID,
+    tenant_id: UUID,
+    conversation_id: UUID,
+    order_id: UUID,
+    customer_id: UUID,
+    status: str = "requested",
+) -> None:
+    """Insert one mock refund of $50.00; separate IDs let a test mix tenants on purpose."""
+    conn.execute(
+        "INSERT INTO refunds (id, tenant_id, conversation_id, order_id, customer_id,"
+        " amount_cents, currency, reason, status) VALUES (%s, %s, %s, %s, %s, 5000, 'USD',"
+        " 'Wrong size', %s)",
+        (refund_id, tenant_id, conversation_id, order_id, customer_id, status),
+    )
+
+
+def insert_approval(
+    conn: psycopg.Connection,
+    *,
+    approval_id: UUID,
+    tenant_id: UUID,
+    conversation_id: UUID,
+    refund_id: UUID,
+) -> None:
+    """Insert one `pending` approval of the active conversation; separate IDs mix tenants."""
+    conn.execute(
+        "INSERT INTO approvals (id, tenant_id, conversation_id, refund_id, status,"
+        " policy_result, prior_status) VALUES (%s, %s, %s, %s, 'pending', %s::jsonb, 'active')",
+        (approval_id, tenant_id, conversation_id, refund_id, '{"eligible": true}'),
     )
 
 

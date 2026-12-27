@@ -5,13 +5,16 @@ from uuid import UUID
 
 import pytest
 
-from eval.dataset import GoldSnippet
+from eval.dataset import GoldSnippet, ToolStep
 from eval.metrics import (
     AbstentionScores,
+    ApprovalCase,
     SweepRow,
     ThresholdGap,
     abstention_scores,
+    approval_correctness,
     first_hit_rank,
+    intent_accuracy,
     is_hit,
     mrr,
     normalize,
@@ -20,6 +23,7 @@ from eval.metrics import (
     span_coverage,
     sweep,
     threshold_gap,
+    trajectory_match,
 )
 
 DOC_A, DOC_B = UUID(int=100), UUID(int=200)
@@ -218,3 +222,55 @@ def test_threshold_gap_has_no_lower_edge_when_the_first_row_already_wins() -> No
     gap = threshold_gap([SweepRow(threshold=1.5, recall=0.4, false_rate=0.0)])
 
     assert (gap.low, gap.high) == (None, 1.5)
+
+
+# ---- action scenarios (R37, AC25)
+
+
+def test_intent_accuracy_is_the_share_of_matching_intents() -> None:
+    pairs = [("refund", "refund"), ("human", "complaint"), ("other", "other"), ("refund", None)]
+
+    assert intent_accuracy(pairs) == 0.5
+
+
+def steps(*pairs: tuple[str, str]) -> list[ToolStep]:
+    return [ToolStep(name, status) for name, status in pairs]
+
+
+def test_trajectory_match_needs_the_same_tools_in_the_same_order_and_status() -> None:
+    ok = steps(("request_refund", "ok"), ("execute_mock_refund", "ok"))
+    cases = [
+        (ok, ok),  # equal
+        (ok, list(reversed(ok))),  # wrong order
+        (ok, ok[:1]),  # a step missing
+        (steps(("request_refund", "refused")), steps(("request_refund", "ok"))),  # wrong status
+        ([], []),  # no tools expected and none used
+    ]
+
+    assert trajectory_match(cases) == 2 / 5
+
+
+POLICY = {"eligible": False, "failed_rules": [2]}
+FINAL = {
+    "refund_status": "executed",
+    "approval_status": "approved",
+    "conversation_status": "active",
+}
+
+
+def test_approval_correctness_needs_the_policy_and_every_final_state_right() -> None:
+    cases = [
+        ApprovalCase(POLICY, POLICY, FINAL, dict(FINAL)),  # right
+        ApprovalCase(POLICY, {"eligible": False, "failed_rules": [1]}, FINAL, FINAL),  # rule
+        ApprovalCase(POLICY, POLICY, FINAL, {**FINAL, "refund_status": "approved"}),  # money state
+        ApprovalCase(None, None, FINAL, FINAL),  # no policy applies, and none ran
+        ApprovalCase(None, POLICY, FINAL, FINAL),  # a policy ran that should not have
+    ]
+
+    assert approval_correctness(cases) == 2 / 5
+
+
+@pytest.mark.parametrize("metric", [intent_accuracy, trajectory_match, approval_correctness])
+def test_the_action_metrics_refuse_an_empty_run(metric: object) -> None:
+    with pytest.raises(ValueError, match="no scenarios"):
+        metric([])  # type: ignore[operator]
