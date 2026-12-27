@@ -1,4 +1,5 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
+import { LifeBuoy } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Navigate, useNavigate } from 'react-router'
 
@@ -32,11 +33,18 @@ export function SignedInPage({ role, title, children }: Props) {
   }
 
   return (
-    <main className="mx-auto flex min-h-screen max-w-3xl flex-col gap-6 p-6">
-      <header className="flex items-center justify-between gap-4">
-        <div>
-          <p className="text-sm text-muted-foreground">{me.data?.tenant_name ?? 'SupportOps'}</p>
-          <h1 className="text-2xl font-semibold">{title}</h1>
+    <main className="mx-auto flex min-h-screen max-w-3xl flex-col gap-5 px-4 py-5 sm:px-6">
+      <header className="flex items-center justify-between gap-3 rounded-xl border bg-card px-4 py-3 shadow-xs">
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground">
+            <LifeBuoy aria-hidden="true" className="size-5" />
+          </span>
+          <div className="min-w-0">
+            <p className="truncate text-xs font-medium text-muted-foreground">
+              {me.data?.tenant_name ?? 'SupportOps'}
+            </p>
+            <h1 className="truncate text-lg font-semibold leading-tight">{title}</h1>
+          </div>
         </div>
         <Button variant="outline" disabled={signOut.isPending} onClick={() => signOut.mutate()}>
           Sign out
@@ -52,7 +60,7 @@ export function SignedInPage({ role, title, children }: Props) {
 
 export function ErrorNotice({ error }: { error: unknown }) {
   return (
-    <p role="alert" className="rounded-lg border p-3 text-sm text-destructive">
+    <p role="alert" className="rounded-lg border border-danger/30 bg-danger-soft p-3 text-sm text-danger">
       {errorMessage(error)}
     </p>
   )

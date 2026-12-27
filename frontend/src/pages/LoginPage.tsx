@@ -1,4 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { ShieldCheck, ShoppingBag } from 'lucide-react'
 import { type FormEvent, useEffect, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
@@ -6,7 +7,8 @@ import { adminLogin, tryAsAdmin, tryAsCustomer, type UserInfo } from '@/api/auth
 import { Button } from '@/components/ui/button'
 import { adminLoginErrorMessage, errorMessage } from '@/lib/errors'
 
-const inputClass = 'rounded-md border bg-background px-3 py-2'
+const inputClass =
+  'rounded-md border border-input bg-card px-3 py-1.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30'
 
 /**
  * One-click demo login, plus a small password form for the upload admin (spec 03, R37). The
@@ -34,9 +36,9 @@ export default function LoginPage() {
   const busy = login.isPending || adminSignIn.isPending
 
   return (
-    <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center gap-6 p-6">
+    <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center gap-6 px-4 py-8">
       <header className="space-y-2">
-        <h1 className="text-2xl font-semibold">SupportOps demo</h1>
+        <h1 className="text-3xl font-semibold tracking-tight">SupportOps demo</h1>
         <p className="text-sm text-muted-foreground">
           Explore Veloura Outfitters, a fictional clothing store. As a customer you get your own
           copy of the sample orders for 24 hours.
@@ -44,28 +46,41 @@ export default function LoginPage() {
       </header>
 
       {expired && !login.isError && (
-        <p role="status" className="rounded-lg border bg-muted p-3 text-sm">
+        <p role="status" className="rounded-lg border border-warning/30 bg-warning-soft p-3 text-sm text-warning">
           Your session has expired. Please sign in again.
         </p>
       )}
       {login.isError && (
-        <p role="alert" className="rounded-lg border p-3 text-sm text-destructive">
+        <p role="alert" className="rounded-lg border border-danger/30 bg-danger-soft p-3 text-sm text-danger">
           {errorMessage(login.error)}
         </p>
       )}
 
       <div className="flex flex-col gap-3">
-        <Button size="lg" disabled={busy} onClick={() => login.mutate(tryAsCustomer)}>
-          Try as customer
-        </Button>
-        <Button
-          size="lg"
-          variant="outline"
-          disabled={busy}
-          onClick={() => login.mutate(tryAsAdmin)}
-        >
-          Try as admin
-        </Button>
+        <div className="flex flex-col gap-3 rounded-xl border bg-card p-4 shadow-xs">
+          <p className="flex items-start gap-2 text-sm text-muted-foreground">
+            <ShoppingBag aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-primary" />
+            Chat with the assistant, browse sample orders and ask for a refund.
+          </p>
+          <Button size="lg" className="h-11 text-base" disabled={busy} onClick={() => login.mutate(tryAsCustomer)}>
+            Try as customer
+          </Button>
+        </div>
+        <div className="flex flex-col gap-3 rounded-xl border bg-card p-4 shadow-xs">
+          <p className="flex items-start gap-2 text-sm text-muted-foreground">
+            <ShieldCheck aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-primary" />
+            Review refund requests and see the policy checks, then approve or reject.
+          </p>
+          <Button
+            size="lg"
+            variant="outline"
+            className="h-11 border-primary text-base text-primary hover:bg-primary-soft hover:text-primary-soft-foreground"
+            disabled={busy}
+            onClick={() => login.mutate(tryAsAdmin)}
+          >
+            Try as admin
+          </Button>
+        </div>
       </div>
 
       <AdminSignIn
@@ -98,11 +113,11 @@ function AdminSignIn({ disabled, error, onSubmit }: AdminSignInProps) {
     <form
       aria-label="Admin sign-in"
       onSubmit={submit}
-      className="flex flex-col gap-3 rounded-lg border p-4 text-sm"
+      className="flex flex-col gap-2.5 rounded-lg border bg-card/60 p-3 text-xs"
     >
-      <h2 className="font-medium">Admin sign-in</h2>
+      <h2 className="text-sm font-medium">Admin sign-in</h2>
       {error && (
-        <p role="alert" className="text-destructive">
+        <p role="alert" className="text-danger">
           {error}
         </p>
       )}
@@ -139,7 +154,7 @@ function AdminSignIn({ disabled, error, onSubmit }: AdminSignInProps) {
           required
         />
       </label>
-      <Button type="submit" variant="outline" disabled={disabled}>
+      <Button type="submit" variant="secondary" size="sm" disabled={disabled}>
         Sign in
       </Button>
     </form>

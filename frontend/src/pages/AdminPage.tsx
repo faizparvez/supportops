@@ -40,21 +40,15 @@ export default function AdminPage() {
     <SignedInPage role="admin" title="Admin">
       {(user) => (
         <div className="flex flex-col gap-6">
-          <dl className="grid max-w-sm grid-cols-2 gap-2 rounded-lg border p-4 text-sm">
-            <dt className="text-muted-foreground">Role</dt>
-            <dd>{user.role}</dd>
-            <dt className="text-muted-foreground">Company</dt>
-            <dd>{user.tenant_name}</dd>
-          </dl>
           {user.can_return_to_customer && <BackToChat />}
           <section className="flex flex-col gap-3" aria-labelledby="approvals-heading">
-            <h2 id="approvals-heading" className="text-lg font-semibold">
+            <h2 id="approvals-heading" className="text-base font-semibold">
               Refund approvals
             </h2>
             <ApprovalsQueue />
           </section>
           <section className="flex flex-col gap-3" aria-labelledby="documents-heading">
-            <h2 id="documents-heading" className="text-lg font-semibold">
+            <h2 id="documents-heading" className="text-base font-semibold">
               Documents
             </h2>
             {user.can_upload ? (
@@ -64,6 +58,12 @@ export default function AdminPage() {
             )}
             <DocumentList />
           </section>
+          <dl className="flex flex-wrap gap-x-4 gap-y-1 border-t pt-3 text-xs text-muted-foreground">
+            <dt>Role</dt>
+            <dd className="mr-4 font-medium text-foreground">{user.role}</dd>
+            <dt>Company</dt>
+            <dd className="font-medium text-foreground">{user.tenant_name}</dd>
+          </dl>
         </div>
       )}
     </SignedInPage>

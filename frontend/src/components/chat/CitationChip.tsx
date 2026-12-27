@@ -1,3 +1,4 @@
+import { FileText } from 'lucide-react'
 import { useId } from 'react'
 
 export interface Citation {
@@ -8,6 +9,9 @@ export interface Citation {
   excerpt: string
 }
 
+/** Hide leading Markdown heading marks (`## Returns`) in the excerpt. Display only. */
+const plainExcerpt = (text: string) => text.replace(/^[ \t]*#{1,6}[ \t]*/gm, '')
+
 /**
  * One source of an answer: its label and document title, with the cited passage in a tooltip.
  * A real <button>, so keyboard users can focus it and see the excerpt too; the tooltip is its
@@ -17,20 +21,24 @@ export interface Citation {
 export function CitationChip({ citation }: { citation: Citation }) {
   const tooltipId = useId()
   return (
-    <span className="group relative inline-block">
+    <span className="group inline-block max-w-full">
       <button
         type="button"
         aria-describedby={tooltipId}
-        className="peer rounded-full border px-2.5 py-0.5 text-xs text-muted-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        className="peer inline-flex max-w-full items-center gap-1 rounded-full border bg-primary-soft px-2.5 py-0.5 text-xs text-primary-soft-foreground hover:bg-secondary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
       >
-        [{citation.label}] {citation.title}
+        <FileText aria-hidden="true" className="size-3 shrink-0" />
+        <span className="truncate">
+          [{citation.label}] {citation.title}
+        </span>
       </button>
       <span
         role="tooltip"
         id={tooltipId}
-        className="invisible absolute bottom-full left-0 z-10 mb-1 w-72 rounded-md border bg-background p-2 text-xs text-foreground shadow-md group-hover:visible peer-focus-visible:visible"
+        // Sized by the Sources row (its parent is `relative`), so it never runs past a 360 px screen.
+        className="invisible absolute inset-x-0 bottom-full z-10 mb-1 max-h-40 max-w-md overflow-y-auto rounded-md border bg-popover p-2 text-xs whitespace-pre-wrap text-popover-foreground shadow-md group-hover:visible peer-focus-visible:visible"
       >
-        {citation.excerpt}
+        {plainExcerpt(citation.excerpt)}
       </span>
     </span>
   )
