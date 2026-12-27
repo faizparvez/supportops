@@ -43,6 +43,7 @@ async def test_me_for_a_customer_and_an_admin(
             "is_demo": False,
             "expires_at": None,
             "can_upload": can_upload,
+            "can_return_to_customer": False,
         }
 
 

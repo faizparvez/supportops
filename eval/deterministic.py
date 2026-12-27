@@ -1,4 +1,5 @@
-"""The deterministic suite: retrieval quality and abstention, with no LLM (spec 04, R16).
+"""The deterministic suite: retrieval quality, abstention and the action scenarios, with no real
+LLM (spec 04, R16; spec 06, R37).
 
 It resets the TEST database (downgrade base, upgrade head, seed), indexes the seed documents
 with the real bge-small model, then asks every golden question as Veloura, with the reranker
@@ -20,6 +21,7 @@ from alembic.config import Config
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from eval.actions import run_scenarios_on_database
 from eval.dataset import RetrievalCase, load_retrieval
 from eval.metrics import (
     abstention_scores,
@@ -264,6 +266,13 @@ async def run_deterministic(settings: Settings) -> EvalResult:
                 rerank=settings.abstain_min_rerank_score, cosine=settings.abstain_min_cosine
             ),
         )
+        # The action scenarios (spec 06): scripted LLM, real graph, same seeded database.
+        actions = await run_scenarios_on_database(settings, app)
+        result.metrics.update(actions.metrics)
+        if actions.failures:
+            result.notes.append(
+                "Action scenarios that did not match: " + ", ".join(actions.failures)
+            )
     finally:
         await owner.dispose()
         await app.dispose()

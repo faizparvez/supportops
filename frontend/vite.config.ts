@@ -30,6 +30,7 @@ export default defineConfig({
       '/health': API,
       '/conversations': API,
       '/chat': API,
+      '/admin': API,
     },
   },
   test: {

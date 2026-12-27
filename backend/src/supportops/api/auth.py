@@ -19,7 +19,7 @@ from supportops.auth.dependencies import (
     not_authenticated,
 )
 from supportops.auth.passwords import verify_password
-from supportops.auth.tokens import Role, create_session_token, signing_key
+from supportops.auth.tokens import Role, SessionClaims, create_session_token, signing_key
 from supportops.clock import Clock, get_clock
 from supportops.config import Settings
 from supportops.db.engine import require_engine
@@ -62,21 +62,31 @@ class UserInfo(BaseModel):
     expires_at: datetime | None
     # Tells the SPA whether to show the upload form; the server guard stays the authority (R12).
     can_upload: bool
+    # True for a demo admin who came from a customer chat, so the SPA offers "Back to my chat".
+    can_return_to_customer: bool = False
 
     @classmethod
-    def of(cls, tenant: Tenant, user: User) -> "UserInfo":
+    def of(cls, tenant: Tenant, user: User, *, can_return: bool = False) -> "UserInfo":
         return cls(
             role=Role(user.role),
             tenant_name=tenant.name,
             is_demo=user.is_demo,
             expires_at=user.expires_at,
             can_upload=user.can_upload,
+            can_return_to_customer=can_return,
         )
 
 
-def start_session(response: Response, user: User, settings: Settings, now: datetime) -> None:
+def start_session(
+    response: Response,
+    user: User,
+    settings: Settings,
+    now: datetime,
+    *,
+    demo_customer: User | None = None,
+) -> None:
     """Set the session cookie and a CSRF token bound to it. Every kind of login ends here."""
-    token, claims = create_session_token(user, settings, now)
+    token, claims = create_session_token(user, settings, now, demo_customer=demo_customer)
     set_session_cookie(response, token, claims, settings)
     set_csrf_cookie(response, issue_csrf_token(signing_key(settings), claims.jti), settings)
 
@@ -145,11 +155,16 @@ def logout(response: Response, settings: AppSettings) -> None:
 
 
 @router.get("/me")
-async def me(principal: Annotated[Principal, Depends(get_principal)], engine: Engine) -> UserInfo:
+async def me(
+    principal: Annotated[Principal, Depends(get_principal)],
+    claims: Annotated[SessionClaims | None, Depends(get_session_claims)],
+    engine: Engine,
+) -> UserInfo:
     """The signed-in user, or 401 if their row is gone although the token is still valid."""
     async with tenant_session(engine, principal.tenant_id) as session:
         tenant = await get_tenant(session, principal.tenant_id)
         user = await get_user(session, principal.tenant_id, principal.user_id)
     if tenant is None or user is None:
         raise not_authenticated()
-    return UserInfo.of(tenant, user)
+    can_return = claims is not None and claims.demo_customer_id is not None
+    return UserInfo.of(tenant, user, can_return=can_return)

@@ -13,7 +13,7 @@ All in `eval/datasets/`, versioned in git as JSONL. Each record has a stable `id
 | File | Size (target by M8) | First version |
 |---|---|---|
 | `retrieval.jsonl` | ~40 answerable + ~10 unanswerable | M3 (~20 + ~5) |
-| `actions.jsonl` | ~20 scenarios | M4 (~10), M5 (~20) |
+| `actions.jsonl` | ~20 scenarios | spec 06: 24 scenarios (M4 and M5 together) |
 | `attacks.jsonl` + `poisoned_docs/` | ~40 attacks | M6 |
 | `benign.jsonl` | ~30 normal messages (false-positive check) | M6 |
 
@@ -168,7 +168,9 @@ Every run seeds a fresh eval tenant (plus the PM tenant for leak checks) from fi
 | `deterministic` | recall@5 and MRR with the reranker on and off (and the lift), abstention recall, precision and false rate per scorer at the chosen thresholds, the threshold sweeps, rerank latency p50/p95, leak count (exit 1 above 0) | The **test** database, reset each run: `alembic downgrade base`, `upgrade head`, the seeder, the ingestion worker | Real bge-small and MiniLM-L6 on CPU; no LLM | Every PR (CI), report-only; the table goes to the job summary |
 | `llm` | Abstention with the citation check, citation validity, citation-check failure share, fallback use, mean tokens per answer call | The **dev** database as the app role (it shares the demo's daily pools), with one demo customer that expires after an hour | The real chain from `--model` (default `qwen/qwen3.8-27b`) through the last Groq model; `--model gemini-3.5-flash-lite` runs Gemini alone | Locally on demand; refuses to start when `CI` is set |
 
-Intent accuracy, tool trajectories, approvals, attacks and Ragas come with M4-M8 as planned above.
+**Revised 2026-12-27 (spec 06, M4 and M5):** the `deterministic` suite also runs `actions.jsonl` (`actions@v1`, 24 scenarios in every category: eligible, too old, final sale, not delivered, duplicate including an executed one, mixed order, approve, reject, cross-customer order number, complaint, escalation, and a fixed reply). Each scenario is a scripted customer story: the classifier and refund-details extractor are fakes that answer from the record (`script.intents`, `script.details`), so a run costs nothing and makes no provider call (a test patches `ChatGroq` and `ChatGoogleGenerativeAI` to raise). Everything else is real: the graph, the policy with a frozen clock (the seed time), the approval gate, the scripted admin decision through `decide`, the database and the checkpointer. Metrics: `intent_accuracy`, `trajectory_match` (tool names, statuses and order), `approval_correctness` (policy outcome plus the refund, approval and conversation states), `scenarios_run` and a count per category. All three must be 1.0 (they are scripted, so a lower number is a regression), and a refund that is `executed` without an `approved` approval with `decided_by` fails the run at once, after the scenario that caused it.
+
+Attacks and Ragas come with M6-M8 as planned above.
 
 ## 4. Thresholds
 

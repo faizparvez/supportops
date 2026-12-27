@@ -124,8 +124,8 @@ erDiagram
 | `orders` | `id`, `tenant_id`, `customer_id`, `order_number` (e.g. `VO-10023`), `status` (`processing`\|`shipped`\|`delivered`\|`cancelled`\|`returned`), `placed_at`, `delivered_at`, `total_cents`, `currency` | Seeded with dates relative to seed time (§3.4) |
 | `order_items` | `id`, `tenant_id`, `order_id`, `sku`, `name`, `size`, `qty`, `price_cents`, `final_sale bool` | |
 | `tickets` | `id`, `tenant_id`, `conversation_id`, `customer_id`, `category` (`complaint`\|`human_request`\|`refund_request`), `summary` (at most 500 characters), `transcript` (built server-side from graph state; masked from M6), `status` (`open`\|`closed`) | Migration `0005`. Created by `escalate` (complaint, or a request for a person) and, in phase B, by `refund_fallback`. Unique on `(tenant_id, conversation_id, category)`, so a node that re-runs or a repeated complaint files one ticket |
-| `refunds` | `id`, `tenant_id`, `order_id`, `customer_id`, `amount_cents`, `reason`, `status` (`requested`\|`approved`\|`rejected`\|`executed`), `mock bool = true`, `executed_at` | Never touches money: `executed` only flips a flag and writes a log line |
-| `approvals` | `id`, `tenant_id`, `conversation_id`, `refund_id`, `status` (`pending`\|`approved`\|`rejected`), `policy_result jsonb`, `decided_by`, `decided_at`, `decision_reason` | The audit record. Unique on `refund_id`. Resume reads `conversation_id` from here |
+| `refunds` | `id`, `tenant_id`, `conversation_id`, `order_id`, `customer_id`, `amount_cents`, `currency`, `reason` (at most 500 characters), `status` (`requested`\|`approved`\|`rejected`\|`executed`), `mock bool = true` (a check keeps it true), `created_at`, `updated_at`, `executed_at` | Migration `0006`. Never touches money: `executed` only flips a flag and writes a log line, and only `refunds/service.py::execute_mock_refund` writes it. A partial unique index `uq_refunds_one_open (tenant_id, order_id)` over `requested`, `approved` and `executed` allows one open refund per order (ADR-0027) |
+| `approvals` | `id`, `tenant_id`, `conversation_id`, `refund_id`, `status` (`pending`\|`approved`\|`rejected`), `policy_result jsonb`, `prior_status` (`active`\|`escalated`: what the conversation returns to), `decided_by`, `decided_at`, `decision_reason` (at most 500 characters), `completed_at`, `outcome_message_id`, `created_at` | Migration `0006`. The audit record. Unique on `refund_id`. Resume reads `conversation_id` from here. `completed_at` and `outcome_message_id` are set together, once, when the customer has been told the outcome; the admin queue lists rows where `completed_at IS NULL` |
 | `tool_calls` | `id`, `tenant_id`, `conversation_id`, `tool_name`, `args` (masked from M6), `result_summary` (at most 500 characters; an exception is logged as its class name only), `status` (`ok`\|`error`\|`refused`), `latency_ms`, `created_at` | Migration `0005`. Dashboard tool-call log. `tool_name` is one of `lookup_order`, `list_orders`, `create_ticket`, `request_refund`, `execute_mock_refund`; injected `tenant_id`/`customer_id` arguments are dropped and noted in `result_summary` |
 
 **Supporting tables (from the ADRs):**
@@ -174,7 +174,7 @@ flowchart TD
 
 - **Phase A (built):** `START → rag_answer → END`. The M3 answer logic moved into a node without changes (`chat/handler.py: answer_from_documents`). No `input_guard` or `output_guard` yet: they arrive with M6, and the nodes that save a reply already return their text so the guards can wrap them later.
 - **Phase B (built):** `classify_intent` and its routes, the order tools (`order_agent` ⇄ `order_tools`), `escalate`, and `fixed_reply` for the `other` intent. A `human` intent (the customer asks for a person, or says yes to the human offer) routes to `escalate` like `complaint`. The refund route goes to `refund_fallback`, which files a `refund_request` ticket and leaves the status alone, until phase C. Still no `input_guard` or `output_guard` (M6): every node that speaks returns its text, so the guards can wrap them later. A classifier that cannot run ends the turn with `error {unavailable}`; it never falls through to `rag_answer`.
-- **Phase C:** the refund path and the approval gate.
+- **Phase C (built):** the refund path: `collect_details` (asks for a missing order number or reason, keeping the `refund` intent while `pending_action` is set), `refund_policy` (plain Python rules, then `request_refund`), `approval_gate` (`interrupt`), `execute_mock_refund` and `notify_outcome`. `refund_fallback` is no longer wired in this phase. A refund request that is saved ends the customer's turn with `awaiting_approval` and then `done`; the admin's decision resumes the same thread.
 
 All phases are run by `graph/runner.py` (ADR-0026), the only module that touches the checkpointer.
 
@@ -220,21 +220,21 @@ class ConversationState(TypedDict):
 | `rag_answer` | `hybrid_search` → rerank → grounded answer with fenced `<context>` → citation-ID check. If no chunk passes the threshold or the check fails: "I don't know" + offer a human | `llm_calls`, `answer_checks` | — |
 | `order_agent` ⇄ `order_tools` | The agent chooses a tool and business arguments; `order_tools` is a hand-written executor (not `ToolNode`) that builds the scope from state and calls `run_tool`. At most 3 tool calls per round; the turn's 4th model call is the last (`CallCounter`) | `tool_calls` rows, `tool_call` events | — |
 | `fixed_reply` | Greetings and thanks get one fixed message: no ticket, no tool, status unchanged | assistant `messages` row | — |
-| `collect_details` | Extracts `RefundDraft` from the conversation (structured output); asks for missing fields | — | Pure |
-| `check_refund_policy` | Plain Python rules (§3.4); if eligible, calls `request_refund`, which inserts `refunds(requested)` + `approvals(pending)` | DB rows | **Upsert keyed on `(conversation_id, order_id)`**: a re-run finds the existing pending approval instead of creating a second one |
-| `approval_gate` | `interrupt({"approval_id": ...})`. Conversation status → `awaiting_approval`; SSE `awaiting_approval` event | — | The only interrupt point. On resume, `interrupt()` returns the admin decision |
-| `execute_mock_refund` | Re-reads `approvals` under RLS; refuses unless `status = approved` and `decided_by` is set; flips `refunds.status = executed`, `mock = true` | DB update | `UPDATE … WHERE status = 'approved'` (a second run updates 0 rows) |
-| `notify_outcome` | Tells the customer approved/rejected and why | message | — |
+| `collect_details` | Extracts `RefundDraft` (order number, reason) from the conversation (structured output); asks for what is missing and ends the turn | `llm_calls` row | Pure |
+| `refund_policy` (`check_refund_policy` in the diagram) | Loads the order by tenant, customer and number, runs the plain Python rules (§3.4); if eligible, calls `request_refund`, which in one transaction inserts `refunds(requested)` and `approvals(pending)`, sets the conversation `awaiting_approval` and logs the call. Every ending clears `pending_action` | DB rows, `tool_calls` row, one assistant message | **Re-entry check before the policy:** this conversation's own refund for the order whose approval is not completed means a replay, so the node writes nothing and goes on to the gate. The insert is `ON CONFLICT DO NOTHING` on the open-refund index (ADR-0027) |
+| `approval_gate` | Only `interrupt({"approval_id": ...})`, then a re-read of the approval row. The runner sends the SSE `awaiting_approval` event | — | The only interrupt point. The resume payload is only a wake-up: it carries the approval id and **no decision**. The nodes read the decision from the approval row |
+| `execute_mock_refund` | Re-reads `approvals` under RLS; refuses unless `status = approved` and `decided_by` is set; flips `refunds.status = executed`, `mock = true` and writes its `tool_calls` row in the same transaction | DB update, `tool_calls` row | `UPDATE … WHERE status = 'approved'` (a second run updates 0 rows and writes nothing) |
+| `notify_outcome` | Saves the fixed approved/rejected message (no LLM), sets `approvals.completed_at` and puts the conversation back to its `prior_status` | message, status | `UPDATE … WHERE completed_at IS NULL RETURNING`: only the run that gets a row saves the message |
 | `escalate` | Files one ticket with a transcript built from state, logs a `create_ticket` tool call, sets status `escalated` and saves the reply, in one transaction | `tickets`, `tool_calls`, `messages` rows | Keyed on `(conversation_id, category)`; a repeat returns the existing ticket and notes it |
 | `refund_fallback` | Phase B only: a `refund_request` ticket, status unchanged | same, without the status change | same key |
 | `output_guard` | Citation IDs ⊆ retrieved IDs; leak scan (other tenant IDs, system prompt markers, unmasked PII); tool-arg Pydantic validation already happened in the tools | `guard_events` | Pure |
 
 **Interrupt and resume:**
 1. Admin calls `POST /admin/approvals/{id}/decision` with `approve|reject` and a reason.
-2. The endpoint loads the approval under RLS, requires `status = pending`, then calls `load_owned_conversation(principal, approval.conversation_id)`.
-3. It writes the decision (`decided_by`, `decided_at`) **first**. That row is the audit record and the thing `execute_mock_refund` trusts.
-4. It resumes with `Command(resume={"decision": ...})` and `thread_id = approval.conversation_id` from the row, never from the request body.
-5. The customer sees the outcome next time their chat stream is open (the SPA polls conversation status while `awaiting_approval`).
+2. The endpoint resolves the admin's scope (§4.3), loads the approval under RLS (missing, another tenant's or out of scope is 404), then calls `load_owned_conversation(principal, approval.conversation_id)`.
+3. It commits the decision (`decided_by`, `decided_at`) **first**, in its own transaction. That row is the audit record and the thing `execute_mock_refund` trusts. A repeat of the same decision retries; the opposite one is 409.
+4. It takes the conversation lock (409 `resume_in_progress` if held) and calls `runner.resume`, with `thread_id = approval.conversation_id` from the row, never from the request body. The wake-up `Command(resume={"approval_id": ...})` carries no decision. If the turn died earlier, `resume` first finishes the dangling refund step.
+5. The customer sees the outcome the next time their chat page polls `GET /conversations/{id}` while `awaiting_approval`.
 
 **Tools.** All tools take only business arguments (order number, reason, summary). `tenant_id` and `customer_id` are never model arguments: the runner writes them into state from the `OwnedConversation`, `order_tools` builds a `CustomerScope` from state, and `run_tool` drops those two keys if a model passes them anyway (noting it in `tool_calls.result_summary`). There is **no** tool that executes a refund.
 
@@ -243,7 +243,7 @@ class ConversationState(TypedDict):
 | `lookup_order` | `order_number` | `WHERE tenant_id = state.tenant_id AND customer_id = state.customer_id`; not found → "no order with that number on your account" |
 | `list_orders` | `status?`, `limit?` | same |
 | `create_ticket` | `category`, `summary` | transcript built server-side from `messages` |
-| `request_refund` | `order_number`, `reason`, `items?` | only creates `requested` + `pending` rows |
+| `request_refund` | none: **code, not an LLM tool.** `refund_policy` calls it with the order and reason `collect_details` extracted | only creates `requested` + `pending` rows, after the policy passed |
 | `escalate` | `reason` | creates ticket, sets status |
 
 ### 3.4 Refund policy (demo data, author can change)
@@ -254,7 +254,7 @@ class ConversationState(TypedDict):
 2. `now - order.delivered_at <= 30 days`
 3. No requested item is `final_sale`
 4. `draft.amount <= order.total_cents` (defaults to the item prices)
-5. No other `requested`/`approved` refund exists for the order
+5. no `requested`, `approved` or `executed` refund exists for the order in any conversation, except this conversation's own `requested` refund (replay)
 
 Every eligible refund still waits for an admin (auto-approving small refunds is a nice-to-have). The result (each rule, pass/fail) is stored in `approvals.policy_result` so the admin sees why it was eligible.
 
@@ -286,7 +286,7 @@ The graph runner's functions accept only `OwnedConversation`. A lint/test rule f
 ### 4.3 Public demo isolation (ephemeral demo customers)
 
 - **One-click "Try as customer"** creates a fresh `users` row in Veloura (`role = customer`, `is_demo = true`, `expires_at = now() + 24h`) and **copies the sample order set** to that user, with dates relative to now. It then issues the JWT. Visitors therefore never share orders, conversations, refunds or tickets.
-- **One-click "Try as admin"** logs into a demo admin for Veloura with `can_upload = false`. Upload routes check this flag in code and return 403. The demo admin sees the approvals queue and conversations of the Veloura tenant (that is what an admin does), but visitor messages are PII-masked from M6.
+- **One-click "Try as admin"** logs into a demo admin for Veloura with `can_upload = false`. Upload routes check this flag in code and return 403. The demo admin is shared, so its **scope** is one customer: when the button is pressed from a demo customer's session, the admin token carries `demo_customer_id` and the approvals queue and decisions cover only that customer's refunds. Without a customer session the scope is empty (every decision is 404); a claim for a customer who is gone or expired is a 401; a real admin sees the whole tenant (ADR-0012, "Demo-admin scope"). "Back to my chat" reissues the customer session. Visitor messages are PII-masked from M6.
 - **TTL cleanup:** a periodic job deletes expired demo users and everything they own (conversations, checkpoints via the guard, messages, orders, refunds, approvals, tickets, tool calls).
 - **Limits:** per-IP cap on demo-user creation per hour (counted on `users.ip_hash`), plus the per-user token budget (ADR-0018).
 
@@ -438,7 +438,7 @@ All reads come from our own tables under RLS, never from Langfuse:
 
 ## 6. Streaming events (SSE)
 
-`token`, `citation`, `replace`, `tool_call`, `awaiting_approval`, `suggestions`, `error`, `done` (ADR-0014). M3 sends `token`, `citation`, `replace`, `suggestions`, `done` and `error`, in the order tokens → (citations | one `replace`) → `suggestions` → `done`, or a single `error` with a fixed message and no `done`. From M4 the stream is driven by `graph.astream(stream_mode=["custom", "updates"])`: nodes write their events with the stream writer (`custom`), and the runner reads the node's `reply` from `updates` to build `done`. `rag_answer` streams its tokens; the order summary, `fixed_reply`, `escalate` and the cap message arrive as one `token` each; classifier tokens are never streamed. `tool_call {name, status}` is sent after each tool (no arguments or results). `error` has a fourth code, `unavailable` (the classifier could not run), with fixed text and no `done`.
+`token`, `citation`, `replace`, `tool_call`, `awaiting_approval`, `suggestions`, `error`, `done` (ADR-0014). M3 sends `token`, `citation`, `replace`, `suggestions`, `done` and `error`, in the order tokens → (citations | one `replace`) → `suggestions` → `done`, or a single `error` with a fixed message and no `done`. From M4 the stream is driven by `graph.astream(stream_mode=["custom", "updates"])`: nodes write their events with the stream writer (`custom`), and the runner reads the node's `reply` from `updates` to build `done`. `rag_answer` streams its tokens; the order summary, `fixed_reply`, `escalate` and the cap message arrive as one `token` each; classifier tokens are never streamed. `tool_call {name, status}` is sent after each tool (no arguments or results). `error` has a fourth code, `unavailable` (the classifier could not run), with fixed text and no `done`. `awaiting_approval` (no payload) is sent by the runner when a turn ends at the approval gate, just before `done`; the SPA then stops sending and polls the conversation until the outcome message arrives.
 
 **Streaming vs output guard.** Tokens are streamed before `output_guard` runs. The citation check runs once the answer is complete (revised 2026-12-22, spec 04 Q1): if it fails, the client receives one `replace` event whose text swaps the streamed answer for the "I don't know" message, and only that text is saved. While the stream is open the SPA shows "Checking sources...", and citation chips appear only after `done`. This is a known tradeoff (latency vs a brief flash of an unverified answer); buffering the full answer is the fallback if evals show frequent replacements.
 

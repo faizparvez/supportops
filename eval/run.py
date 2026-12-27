@@ -12,6 +12,7 @@ from collections.abc import Callable, Coroutine
 from pathlib import Path
 from typing import Any
 
+from eval.actions import UnapprovedExecution
 from eval.results import (
     DEFAULT_OUTPUT_DIR,
     EvalResult,
@@ -21,6 +22,8 @@ from eval.results import (
 )
 from supportops.config import Settings
 from supportops.eventloop import selector_loop
+
+ACTION_GATES = ("intent_accuracy", "trajectory_match", "approval_correctness")
 
 
 class Refused(Exception):
@@ -96,6 +99,10 @@ def main(argv: list[str] | None = None) -> int:
     except Refused as refusal:
         print(f"Refused: {refusal}", file=sys.stderr)
         return 2
+    except UnapprovedExecution as violation:
+        # Not a score: money would have moved with no human decision (spec 06, R37).
+        print(f"FAIL: {violation}", file=sys.stderr)
+        return 1
     except Exception:
         traceback.print_exc()
         return 1
@@ -108,6 +115,14 @@ def main(argv: list[str] | None = None) -> int:
         append_summary(args.summary, result)
     if result.leak_count > 0:
         print(f"FAIL: {result.leak_count} cross-tenant leak(s)", file=sys.stderr)
+        return 1
+    # The scenarios are scripted, so the graph's own code decides these numbers: anything
+    # below 1.0 is a regression, not noise.
+    below = [
+        name for name in ACTION_GATES if name in result.metrics and result.metrics[name].value < 1.0
+    ]
+    if below:
+        print(f"FAIL: action scenarios below 1.0: {', '.join(below)}", file=sys.stderr)
         return 1
     return 0
 

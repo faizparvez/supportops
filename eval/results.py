@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from eval.dataset import DATASET_VERSION
+from eval.dataset import ACTIONS_VERSION, DATASET_VERSION
 
 DEFAULT_OUTPUT_DIR = Path("docs/eval/results")
 
@@ -31,6 +31,8 @@ class EvalResult:
     thresholds: dict[str, dict[str, Any]] = field(default_factory=dict)
     sweeps: dict[str, list[dict[str, float]]] = field(default_factory=dict)
     rerank_latency_ms: dict[str, float] | None = None
+    # Lines for a person: for example the action scenarios that did not come out as expected.
+    notes: list[str] = field(default_factory=list)
 
     @property
     def leak_count(self) -> int:
@@ -71,6 +73,7 @@ def to_json(result: EvalResult, *, date: str, sha: str) -> dict[str, Any]:
         "date": date,
         "suite": result.suite,
         "dataset_version": DATASET_VERSION,
+        "actions_version": ACTIONS_VERSION if "scenarios_run" in result.metrics else None,
         "models": result.models,
         "metrics": {name: {"value": m.value, "n": m.n} for name, m in result.metrics.items()},
         "thresholds": result.thresholds,
@@ -127,6 +130,7 @@ def markdown_table(result: EvalResult) -> str:
             f"\nThreshold `{scorer}`: configured {threshold['configured']}, "
             f"chosen {threshold['chosen']}"
         )
+    lines.extend(f"\n{note}" for note in result.notes)
     return "\n".join(lines) + "\n"
 
 

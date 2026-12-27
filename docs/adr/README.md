@@ -15,7 +15,7 @@ Each significant technical decision is recorded here using [`0000-template.md`](
 | [0009](0009-embeddings-fastembed-bge-small.md) | Local CPU embeddings: fastembed + bge-small-en-v1.5 | Accepted (English-only confirmed) |
 | [0010](0010-reranker-minilm.md) | Cross-encoder reranking with MiniLM-L6 | Accepted |
 | [0011](0011-orchestration-langgraph.md) | LangGraph StateGraph + Postgres checkpointer | Accepted |
-| [0012](0012-auth-own-jwt.md) | Own auth: argon2 + JWT cookie | Accepted (revised: ephemeral demo customers; cookie section superseded by 0024) |
+| [0012](0012-auth-own-jwt.md) | Own auth: argon2 + JWT cookie | Accepted (revised: ephemeral demo customers; cookie section superseded by 0024; demo-admin scope claim) |
 | [0013](0013-multi-tenancy-shared-schema-rls.md) | Shared schema + tenant_id + row-level security | Accepted |
 | [0014](0014-streaming-sse.md) | Server-Sent Events for chat streaming | Accepted |
 | [0015](0015-guardrails-prompt-injection.md) | Layered prompt-injection defence | Accepted (Groq-hosted Prompt Guard 2 confirmed) |
@@ -30,6 +30,7 @@ Each significant technical decision is recorded here using [`0000-template.md`](
 | [0024](0024-same-origin-spa-lax-cookie.md) | Same-origin SPA, `SameSite=Lax` cookie, session-bound CSRF token | Accepted (supersedes 0012's cookie section) |
 | [0025](0025-azure-vm-host.md) | Azure VM host, deployed by SHA over a forced-command SSH key | Accepted (supersedes 0023's host decision) |
 | [0026](0026-graph-runtime-and-checkpointer.md) | Graph runtime: separate checkpoint pool, owner-role setup, `context` not state, own tool executor, per-turn call cap | Accepted (refines 0011) |
+| [0027](0027-refund-uniqueness-decision-first-resume-and-lock.md) | Refund uniqueness index, decision committed before the resume, session advisory lock, idempotent resume | Accepted (refines 0011 and 0026) |
 
 "Default" means the ADR rests on an open question the author hasn't answered yet. It is revisited if the answer differs.
 
@@ -42,3 +43,5 @@ Each significant technical decision is recorded here using [`0000-template.md`](
 **Revision 2026-12-21 (M2, document ingestion):** 0004 keeps upload bytes in Postgres only until a document is indexed or failed. 0006 defers the lease heartbeat. 0023 records that no Render service was ever created and that the Oracle migration now follows M2; its host decision is unchanged.
 
 **Revision 2026-12-25 (spec 05, Azure VM deploy):** 0025 supersedes 0023's host decision: an `amd64` Azure VM running Compose and Caddy, deployed by SHA over a forced-command SSH key with a health-gated rollback. 0023 gains a status line and is otherwise unchanged. 0022 drops the planned `arm64` build.
+
+**Revision 2026-12-27 (spec 06, M4 and M5):** 0026 records the graph runtime and 0027 the refund rules around it. 0012 gains an optional `demo_customer_id` claim for the demo admin's scope.

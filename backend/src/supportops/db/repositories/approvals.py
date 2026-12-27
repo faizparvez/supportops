@@ -6,8 +6,9 @@ from uuid import UUID, uuid4
 from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
-from supportops.db.models import Approval, Refund
+from supportops.db.models import Approval, Order, Refund
 
 QUEUE_LIMIT = 50
 
@@ -71,21 +72,25 @@ async def load_with_refund(
 
 async def list_open(
     session: AsyncSession, tenant_id: UUID, *, customer_id: UUID | None = None
-) -> list[tuple[Approval, Refund]]:
+) -> list[tuple[Approval, Refund, Order]]:
     """The admin queue: approvals not yet completed, newest first, at most 50 (R33).
 
-    `customer_id` narrows it to one customer's refunds, for the demo admin's scope (R30).
+    Each row comes with its refund and the order (items loaded), so the page needs one query
+    rather than one per row. `customer_id` narrows it to one customer's refunds, for the demo
+    admin's scope (R30).
     """
     query = (
-        select(Approval, Refund)
+        select(Approval, Refund, Order)
         .join(Refund, (Refund.tenant_id == Approval.tenant_id) & (Refund.id == Approval.refund_id))
+        .join(Order, (Order.tenant_id == Refund.tenant_id) & (Order.id == Refund.order_id))
+        .options(selectinload(Order.items))
         .where(Approval.tenant_id == tenant_id, Approval.completed_at.is_(None))
         .order_by(Approval.created_at.desc(), Approval.id.desc())
         .limit(QUEUE_LIMIT)
     )
     if customer_id is not None:
         query = query.where(Refund.customer_id == customer_id)
-    return [(row[0], row[1]) for row in (await session.execute(query)).all()]
+    return [(row[0], row[1], row[2]) for row in (await session.execute(query)).all()]
 
 
 async def decide(

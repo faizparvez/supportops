@@ -8,13 +8,22 @@ import asyncio
 import socket
 import sys
 import types
+from dataclasses import replace
 from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
 
-from eval.dataset import load_retrieval
+from eval.actions import (
+    Observed,
+    UnapprovedExecution,
+    classifier_steps,
+    run_actions,
+    scripted_services,
+)
+from eval.dataset import ACTION_CATEGORIES, Scenario, load_actions, load_retrieval
 from eval.deterministic import Thresholds, evaluate
+from support.settings import make_settings
 from supportops.retrieval.retriever import RetrievedChunk
 
 VELOURA, OTHER = uuid4(), uuid4()
@@ -133,3 +142,109 @@ def test_a_chunk_of_another_tenant_is_counted_as_a_leak() -> None:
     )
 
     assert result.leak_count == 2, "once with the reranker on, once off"
+
+
+# ---- the action scenarios (AC25, R37)
+
+
+class PerfectPlayer:
+    """Plays every scenario as its record expects, and counts what it was asked."""
+
+    def __init__(self, *, unapproved_after: int | None = None) -> None:
+        self.played: list[str] = []
+        self.unapproved_after = unapproved_after
+
+    async def play(self, scenario: Scenario) -> Observed:
+        self.played.append(scenario.id)
+        return Observed(
+            intent=scenario.expected_intent,
+            tools=list(scenario.expected_tools),
+            policy=scenario.expected_policy,
+            final=dict(scenario.expected_final),
+        )
+
+    async def unapproved_executions(self) -> int:
+        count = len(self.played)
+        return 1 if self.unapproved_after is not None and count >= self.unapproved_after else 0
+
+
+def test_the_actions_loop_makes_no_provider_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The scripted services and the loop never build a real chat model: both are patched to
+    raise, so a provider call anywhere in them would fail this test."""
+    import langchain_google_genai
+    import langchain_groq
+
+    built: list[str] = []
+
+    def refuse(name: str) -> Any:
+        def build(*args: Any, **kwargs: Any) -> Any:
+            built.append(name)
+            raise AssertionError(f"{name} must not be built by the eval")
+
+        return build
+
+    monkeypatch.setattr(langchain_groq, "ChatGroq", refuse("ChatGroq"))
+    monkeypatch.setattr(langchain_google_genai, "ChatGoogleGenerativeAI", refuse("Gemini"))
+    scenarios = load_actions()
+    for scenario in scenarios:  # the services every real scenario would run with
+        assert scripted_services(scenario, make_settings()) is not None
+    player = PerfectPlayer()
+
+    result = asyncio.run(run_actions(scenarios, player))
+
+    assert built == []
+    assert player.played == [s.id for s in scenarios]
+    assert result.metrics["scenarios_run"].value == len(scenarios) >= 20
+    for name in ("intent_accuracy", "trajectory_match", "approval_correctness"):
+        assert result.metrics[name].value == 1.0
+    assert {c for c in ACTION_CATEGORIES} <= {
+        name.removeprefix("scenarios: ")
+        for name in result.metrics
+        if name.startswith("scenarios: ")
+    }
+
+
+def test_the_scripted_classifier_answers_in_order_and_runs_out_loudly() -> None:
+    scenario = next(s for s in load_actions() if len(s.intents) == 2)
+    steps = classifier_steps(scenario)
+
+    async def ask() -> list[str]:
+        return [(await steps.ainvoke("prompt"))["parsed"].intent for _ in scenario.intents]
+
+    assert asyncio.run(ask()) == list(scenario.intents)
+    with pytest.raises(AssertionError, match="script ran out"):
+        asyncio.run(steps.ainvoke("prompt"))
+
+
+def test_a_wrong_outcome_lowers_the_score_but_does_not_stop_the_run() -> None:
+    class Wrong(PerfectPlayer):
+        async def play(self, scenario: Scenario) -> Observed:
+            observed = await super().play(scenario)
+            return replace(observed, intent="other") if scenario.id == "act-001" else observed
+
+    result = asyncio.run(run_actions(load_actions(), Wrong()))
+
+    assert 0 < result.metrics["intent_accuracy"].value < 1
+
+
+def test_an_executed_refund_without_a_decision_stops_the_run_at_once() -> None:
+    player = PerfectPlayer(unapproved_after=2)
+
+    with pytest.raises(UnapprovedExecution):
+        asyncio.run(run_actions(load_actions(), player))
+
+    assert len(player.played) == 2, "no scenario runs after the violation"
+
+
+def test_the_command_exits_non_zero_on_an_unapproved_execution(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from eval import run
+
+    async def violated(args: Any) -> Any:
+        raise UnapprovedExecution("1 refund is executed without an approval")
+
+    monkeypatch.setitem(run.SUITES, "deterministic", violated)
+    monkeypatch.delenv("CI", raising=False)
+
+    assert run.main(["--suite", "deterministic"]) == 1
