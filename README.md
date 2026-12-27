@@ -7,7 +7,60 @@ A multi-tenant AI customer-support platform (portfolio demo). Businesses upload 
 - Roadmap: [`docs/02-roadmap.md`](docs/02-roadmap.md)
 - Decisions (ADRs): [`docs/adr/`](docs/adr/README.md)
 
-**Status:** M3 (RAG chat). Enter the Veloura Outfitters demo with one click, as a customer with a private copy of the sample orders or as an admin who sees the store's indexed policy documents. Customers can ask policy questions in a chat that streams answers with citations to the store's documents, or says it couldn't find the answer and offers a person. The upload admin can sign in with a password and upload Markdown or PDF files. Production runs on one Azure VM, deployed from `main` by CI (see "Deploy").
+**Status:** M5. A LangGraph conversation graph routes each message by intent: policy questions get cited answers from the store's documents, order questions use order-lookup tools, and complaints can open a ticket or escalate to a person. Refund requests are checked against the policy in code, then **paused until an admin approves or rejects them**; the AI can never move money (refunds are mocked). Enter the Veloura Outfitters demo with one click, as a customer with a private copy of the sample orders or as an admin who sees the indexed documents and the approvals queue. Production runs on one Azure VM, deployed from `main` by CI (see "Deploy").
+
+**Live demo:** <https://supportops.me/app/>
+
+## Architecture
+
+Simplified from [`docs/01-architecture.md`](docs/01-architecture.md): only what exists as of M5. Guardrails and Langfuse tracing come in M6 and M7.
+
+```mermaid
+flowchart LR
+    SPA[React SPA<br/>served by FastAPI, one origin]
+    subgraph API["FastAPI container (Azure VM, behind Caddy)"]
+        R[API routers<br/>auth, demo, orders, documents,<br/>chat SSE, approvals]
+        AUTH[Auth dependency<br/>JWT cookie to Principal]
+        GR[Graph runner<br/>ownership guard,<br/>sole checkpointer user]
+        RET[Retrieval<br/>hybrid search + reranker]
+        LLM[LLM chain<br/>budgeted models with fallback]
+        W[Job worker<br/>document ingestion]
+        EMB[fastembed<br/>bge-small + MiniLM-L6]
+    end
+    subgraph Neon["Neon Postgres + pgvector"]
+        APP[(app tables + RLS)]
+        VEC[(chunks: vectors + full text)]
+        CK[(LangGraph checkpoints<br/>outside RLS)]
+        JOBS[(jobs, rate_counters, llm_calls)]
+    end
+    GROQ[Groq<br/>3 answer models]
+    GEM[Gemini Flash-Lite<br/>fallback]
+
+    SPA -- "HTTPS + SSE" --> R
+    R --> AUTH
+    R --> GR
+    R --> APP
+    GR --> RET --> VEC
+    RET --> EMB
+    GR --> LLM --> GROQ
+    LLM --> GEM
+    GR --> CK
+    W --> JOBS
+    W --> EMB
+    W --> VEC
+```
+
+## Results
+
+Measured by the eval harness (`eval/README.md`) and the test suite.
+
+| Measure | Result |
+|---|---|
+| Retrieval recall@5 (29 golden questions) | 0.966 |
+| Retrieval MRR (29 golden questions, reranker on) | 0.925 |
+| Action scenarios (tools, refunds, approvals) | 24 of 24, score 1.0. A scripted model stands in for the LLM; the graph, refund policy and database are real |
+| Cross-tenant leaks | 0 in 261 probes |
+| Tests passing | 1807 |
 
 ## Repository layout
 

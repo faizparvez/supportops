@@ -1,6 +1,6 @@
 # 01: Architecture
 
-- **Status:** Approved 2026-11-28 (plan 02). Implemented up to M1; later paths are planned.
+- **Status:** Approved 2026-11-28 (plan 02). Implemented up to M5; later paths are planned.
 - **Sources of truth:** `docs/00-product-brief.md` (what), `docs/adr/` (why each choice). If this document and an ADR disagree, the ADR wins and this document is fixed.
 
 Constraint risks are marked **⚠ Constraint risk:** throughout. They are collected in §7.
