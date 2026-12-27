@@ -12,6 +12,7 @@ const CUSTOMER: UserInfo = {
   is_demo: true,
   expires_at: '2026-03-02T12:00:00Z',
   can_upload: false,
+  can_return_to_customer: false,
 }
 
 const ORDERS: Order[] = [

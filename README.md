@@ -102,6 +102,8 @@ Open <http://localhost:5173/app/> (`/` redirects there: the SPA lives under `/ap
 
 The chat needs `GROQ_API_KEY` (and, for the fallback, `GOOGLE_API_KEY`) in `.env`; without a Groq key `POST /chat/...` answers 503. Open the chat from the orders page (`/app/chat`).
 
+**Refund approvals.** Ask the chat for a refund (for example "refund VO-10023, wrong size"). If the policy allows it, the chat shows "Awaiting review" and its input is disabled. Press "Review as admin" to open the admin page, which lists only your own pending refunds; give a reason and approve or reject. "Back to my chat" returns to your customer session. The chat polls the saved messages (every 4 s, every 15 s after 3 minutes, and at once when the tab regains focus) and shows the outcome when it arrives. A reload reopens your newest open conversation. If a decision was saved but the customer wasn't told (the row shows Retry), Retry repeats the saved decision.
+
 Check the API with `curl localhost:8000/health`. It returns `{"status":"ok","db":"ok"}`. The `db` field is `"not_configured"` while `APP_DATABASE_URL` is blank, and `"error"` if the database can't be reached within ~5 s.
 
 ## Test and lint

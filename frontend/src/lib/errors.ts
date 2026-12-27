@@ -1,4 +1,4 @@
-import { ChatLimitError } from '@/api/chat'
+import { ChatLimitError, ConversationStateError } from '@/api/chat'
 import { ApiError, RateLimitError } from '@/api/client'
 
 const GENERIC = 'Something went wrong. Please try again.'
@@ -21,6 +21,10 @@ export function chatErrorMessage(error: unknown): string {
     return error.code === 'budget_exhausted'
       ? CHAT_BUDGET_MESSAGE
       : `You've sent a lot of messages. Try again in ${waitText(error.retryAfterSeconds)}.`
+  }
+  if (error instanceof ConversationStateError) {
+    if (error.code === 'conversation_busy') return 'The assistant is still answering, try again in a moment.'
+    if (error.code === 'conversation_closed') return 'This conversation is closed.'
   }
   return GENERIC
 }

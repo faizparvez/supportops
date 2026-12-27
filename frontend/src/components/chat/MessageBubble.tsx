@@ -41,10 +41,12 @@ interface Props {
  */
 export function MessageBubble({ turn, onTalkToPerson, onRetry }: Props) {
   return (
-    <article className="flex flex-col gap-2" aria-label={`Question: ${turn.question}`}>
-      <p className="self-end rounded-lg bg-primary px-3 py-2 text-sm text-primary-foreground">
-        {turn.question}
-      </p>
+    <article className="flex flex-col gap-2" aria-label={turn.question ? `Question: ${turn.question}` : 'Assistant message'}>
+      {turn.question && (
+        <p className="self-end rounded-lg bg-primary px-3 py-2 text-sm text-primary-foreground">
+          {turn.question}
+        </p>
+      )}
       <div className="flex flex-col gap-2 self-start rounded-lg border px-3 py-2 text-sm">
         {turn.text && <p className="whitespace-pre-wrap">{renderBold(displayMarkers(turn.text))}</p>}
         {turn.status === 'streaming' && (

@@ -11,6 +11,8 @@ export interface UserInfo {
   expires_at: string | null
   /** Whether to offer the upload form. The server still checks it on every upload. */
   can_upload: boolean
+  /** A demo admin who came from a customer chat: offer "Back to my chat". */
+  can_return_to_customer: boolean
 }
 
 export interface AdminCredentials {
@@ -25,3 +27,4 @@ export const logout = () => apiPost<void>('/auth/logout')
 export const fetchMe = () => apiGet<UserInfo>('/auth/me')
 export const adminLogin = (credentials: AdminCredentials) =>
   apiPost<UserInfo>('/auth/login', { json: credentials })
+export const backToCustomer = () => apiPost<UserInfo>('/demo/back-to-customer')

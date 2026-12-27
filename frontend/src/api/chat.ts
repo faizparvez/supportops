@@ -7,7 +7,7 @@
 
 import { createSseParser } from '@/lib/sse'
 
-import { ApiError, apiPost, csrfToken, UnauthorizedError } from './client'
+import { ApiError, apiGet, apiPost, csrfToken, UnauthorizedError } from './client'
 
 export interface StartedConversation {
   id: string
@@ -16,6 +16,35 @@ export interface StartedConversation {
 
 /** Start a conversation; the server takes the tenant and customer from the session. */
 export const createConversation = () => apiPost<StartedConversation>('/conversations')
+
+export interface ConversationSummary {
+  id: string
+  status: string
+  created_at: string
+  updated_at: string
+}
+
+export interface SavedMessage {
+  id: string
+  role: string
+  content: string
+  citations: Record<string, unknown>[]
+  created_at: string
+}
+
+export interface ConversationDetail {
+  id: string
+  status: string
+  starter_questions: string[]
+  messages: SavedMessage[]
+}
+
+/** The customer's conversations, newest first, so the page can reopen one after a reload. */
+export const listConversations = () => apiGet<ConversationSummary[]>('/conversations')
+
+/** One conversation with its saved messages. Reads the messages table, so polling is cheap. */
+export const getConversation = (id: string) =>
+  apiGet<ConversationDetail>(`/conversations/${encodeURIComponent(id)}`)
 
 export interface HumanOffer {
   label: string
@@ -40,9 +69,49 @@ export type ChatEvent =
       abstained: boolean
       reason: string | null
     }
+  | { type: 'tool_call'; name: string; status: 'ok' | 'error' | 'refused' }
+  | { type: 'awaiting_approval' }
   | { type: 'error'; code: string; message: string }
 
-const EVENT_TYPES = new Set(['token', 'citation', 'replace', 'suggestions', 'done', 'error'])
+const EVENT_TYPES = new Set([
+  'token',
+  'citation',
+  'replace',
+  'suggestions',
+  'tool_call',
+  'awaiting_approval',
+  'done',
+  'error',
+])
+
+export type ConversationStateCode = 'awaiting_approval' | 'conversation_busy' | 'conversation_closed'
+
+/** A 409 before the stream started: the conversation can't take a message right now. */
+export class ConversationStateError extends ApiError {
+  readonly code: ConversationStateCode
+
+  constructor(code: ConversationStateCode) {
+    super(409)
+    this.code = code
+  }
+}
+
+async function conflictError(response: Response): Promise<ApiError> {
+  let detail: unknown
+  try {
+    detail = ((await response.json()) as { detail?: unknown }).detail
+  } catch {
+    detail = undefined
+  }
+  if (
+    detail === 'awaiting_approval' ||
+    detail === 'conversation_busy' ||
+    detail === 'conversation_closed'
+  ) {
+    return new ConversationStateError(detail)
+  }
+  return new ApiError(409)
+}
 
 /**
  * A 429 before the stream started: either this visitor sent too many messages, or the whole
@@ -94,6 +163,7 @@ export async function sendMessage(
   })
   if (response.status === 401) throw new UnauthorizedError()
   if (response.status === 429) throw await limitError(response)
+  if (response.status === 409) throw await conflictError(response)
   if (!response.ok || !response.body) throw new ApiError(response.status)
 
   const feed = createSseParser((name, data) => {

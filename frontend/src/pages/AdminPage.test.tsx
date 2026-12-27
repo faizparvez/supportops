@@ -12,6 +12,7 @@ const ADMIN: UserInfo = {
   is_demo: true,
   expires_at: null,
   can_upload: false,
+  can_return_to_customer: false,
 }
 
 const UPLOAD_ADMIN: UserInfo = { ...ADMIN, is_demo: false, can_upload: true }
@@ -49,6 +50,7 @@ afterEach(() => {
 describe('AdminPage', () => {
   it('opens after "Try as admin" and shows role and tenant, without asking for orders', async () => {
     const calls = stubApi({
+      'GET /admin/approvals': () => Response.json([]),
       'POST /demo/admin': () => Response.json(ADMIN),
       'GET /auth/me': () => Response.json(ADMIN),
       'GET /documents': () => Response.json([]),
@@ -66,6 +68,7 @@ describe('AdminPage', () => {
 
   it('sends an admin who opens the orders page here', async () => {
     const calls = stubApi({
+      'GET /admin/approvals': () => Response.json([]),
       'GET /auth/me': () => Response.json(ADMIN),
       'GET /documents': () => Response.json([]),
     })
@@ -77,6 +80,7 @@ describe('AdminPage', () => {
 
   it('sends a customer who opens this page to their orders', async () => {
     stubApi({
+      'GET /admin/approvals': () => Response.json([]),
       'GET /auth/me': () => Response.json({ ...ADMIN, role: 'customer' }),
       'GET /orders': () => Response.json([]),
     })
@@ -86,9 +90,49 @@ describe('AdminPage', () => {
   })
 })
 
+describe('AdminPage approvals', () => {
+  it('shows the approvals queue', async () => {
+    stubApi({
+      'GET /auth/me': () => Response.json(ADMIN),
+      'GET /documents': () => Response.json([]),
+      'GET /admin/approvals': () => Response.json([]),
+    })
+    renderApp('/app/admin')
+
+    expect(await screen.findByRole('heading', { name: 'Refund approvals' })).toBeInTheDocument()
+    expect(await screen.findByText('No refunds are waiting for review.')).toBeInTheDocument()
+  })
+
+  it('offers "Back to my chat" only with can_return_to_customer', async () => {
+    stubApi({
+      'GET /auth/me': () => Response.json({ ...ADMIN, can_return_to_customer: true }),
+      'GET /documents': () => Response.json([]),
+      'GET /admin/approvals': () => Response.json([]),
+      'POST /demo/back-to-customer': () => Response.json({ ...ADMIN, role: 'customer' }),
+      'GET /conversations': () => Response.json([]),
+    })
+    renderApp('/app/admin')
+
+    expect(await screen.findByRole('button', { name: 'Back to my chat' })).toBeInTheDocument()
+  })
+
+  it('hides "Back to my chat" for an admin who did not come from a chat', async () => {
+    stubApi({
+      'GET /auth/me': () => Response.json(ADMIN),
+      'GET /documents': () => Response.json([]),
+      'GET /admin/approvals': () => Response.json([]),
+    })
+    renderApp('/app/admin')
+
+    await screen.findByRole('heading', { name: 'Refund approvals' })
+    expect(screen.queryByRole('button', { name: 'Back to my chat' })).not.toBeInTheDocument()
+  })
+})
+
 describe('AdminPage documents', () => {
   it('shows each status and the error text', async () => {
     stubApi({
+      'GET /admin/approvals': () => Response.json([]),
       'GET /auth/me': () => Response.json(ADMIN),
       'GET /documents': () =>
         Response.json([
@@ -115,6 +159,7 @@ describe('AdminPage documents', () => {
   it('polls every 3 seconds and stops once every document is indexed or failed', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const calls = stubApi({
+      'GET /admin/approvals': () => Response.json([]),
       'GET /auth/me': () => Response.json(ADMIN),
       'GET /documents': listAnswers(
         [doc('a.md', 'processing')],
@@ -135,6 +180,7 @@ describe('AdminPage documents', () => {
 
   it('hides the form and says why when the admin may not upload', async () => {
     stubApi({
+      'GET /admin/approvals': () => Response.json([]),
       'GET /auth/me': () => Response.json(ADMIN),
       'GET /documents': () => Response.json([]),
     })
@@ -147,6 +193,7 @@ describe('AdminPage documents', () => {
 
   it('uploads with the CSRF token and a form body, then refreshes the list', async () => {
     const calls = stubApi({
+      'GET /admin/approvals': () => Response.json([]),
       'GET /auth/me': () => Response.json(UPLOAD_ADMIN),
       'GET /documents': listAnswers([], [doc('faq.md', 'queued')]),
       'POST /documents': () =>
@@ -174,6 +221,7 @@ describe('AdminPage documents', () => {
     [415, 'Only Markdown (.md, .markdown) and PDF files are supported.'],
   ])('shows a readable message for %i', async (status, message) => {
     stubApi({
+      'GET /admin/approvals': () => Response.json([]),
       'GET /auth/me': () => Response.json(UPLOAD_ADMIN),
       'GET /documents': () => Response.json([]),
       'POST /documents': () => apiError(status),

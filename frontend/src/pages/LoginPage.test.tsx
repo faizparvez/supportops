@@ -86,6 +86,7 @@ describe('LoginPage admin sign-in', () => {
     is_demo: false,
     expires_at: null,
     can_upload: true,
+    can_return_to_customer: false,
   }
 
   function fillIn(tenant: string, email: string, password: string) {

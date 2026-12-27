@@ -33,6 +33,8 @@
 | One writer per conversation | A customer turn and an admin resume never overlap | M5 | `chat/lock.py`, `api/chat.py`, `refunds/decisions.py` | "A session advisory lock on its own `NullPool` connection: closing it frees the lock, and the pool can't starve." |
 | Deterministic business rules | Refund policy as plain Python with an injectable clock | M5 | `refunds/policy.py`, `refunds/templates.py` | "Rules decide eligibility; the LLM only collects the details, and every customer-facing refund message is a fixed template." |
 | Scoped admin on a shared demo | The demo admin sees one visitor's refunds | M5 | `auth/scope.py`, `auth/tokens.py` (`demo_customer_id`), `api/demo.py` | "A signed claim from the visitor's own session, never from the request, and it expires with the customer." |
+| Polling for a result another request produces | The customer sees the admin's decision without a push channel | M5 | `frontend/src/hooks/useConversationPoll.ts`, `frontend/src/pages/ChatPage.tsx`, `api/chat.py` (`GET /conversations/{id}`) | "The resume runs in the admin's request, so the customer's tab polls the `messages` table: 4 s, then 15 s, and at once on focus; a 429 never stops the timer." |
+| Approvals queue UI | Admin approves or rejects with a reason and can retry a half-finished decision | M5 | `frontend/src/components/admin/ApprovalsQueue.tsx`, `frontend/src/api/approvals.ts`, `frontend/src/pages/AdminPage.tsx` | "Everything customer-written renders as text; Retry repeats the saved decision, and the server is idempotent." |
 | Escalation / handoff | Ticket with full transcript | M4 | `graph/nodes/escalate.py`, `db/repositories/tickets.py` | "The transcript is built server-side, never by the model." |
 
 ## Safety and security
