@@ -95,7 +95,8 @@ def clean_draft(details: RefundDetails, previous: RefundDraft | None) -> RefundD
     small" in the next add up to a complete request. The reason is cut to 500 characters here,
     so the database CHECK can never turn a long message into an error (spec Q3).
     """
-    order_number = (details.order_number or "").strip()[:MAX_ORDER_NUMBER_CHARS]
+    # Upper-cased: stored order numbers are `VO-10023`, and a customer may type `vo-10023`.
+    order_number = (details.order_number or "").strip().upper()[:MAX_ORDER_NUMBER_CHARS]
     reason = (details.reason or "").strip()[:MAX_REASON_CHARS]
     return RefundDraft(
         order_number=order_number or (previous["order_number"] if previous else None),
@@ -240,6 +241,10 @@ async def refund_policy(state: ConversationState, runtime: Runtime[TurnContext])
     Every ending clears `pending_action`, so after any outcome the next message is classified
     freely. Only a request that was saved sets `approval_id`, which sends the graph on to
     `approval_gate`.
+
+    Errors are deliberately not caught here. An exception leaves this step pending in the
+    checkpoint, so an admin's retry re-runs it (its re-entry rule makes that safe); the runner
+    already turns it into an `internal` error event for a customer turn.
     """
     context = runtime.context
     conversation = context.conversation
@@ -247,98 +252,91 @@ async def refund_policy(state: ConversationState, runtime: Runtime[TurnContext])
     order_number = draft["order_number"] or ""
     started = time.perf_counter()
     scope = CustomerScope(tenant_id=conversation.tenant_id, customer_id=conversation.customer_id)
-    try:
-        async with tenant_session(context.engine, scope.tenant_id) as session:
-            order = await get_order_by_number(
-                session, scope.tenant_id, scope.customer_id, order_number
-            )
-            if order is None:
-                existing = None
-                open_refunds: list[OpenRefund] = []
-            else:
-                existing = await find_unfinished_for_order(
-                    session, scope.tenant_id, conversation.id, order.id
-                )
-                # Re-entry: an earlier run of this turn saved the request and died before it
-                # returned. The refund may be `approved` by now and would fail rule 5 against
-                # itself, so the policy is skipped and the run goes on to the gate (E1).
-                approval = (
-                    await get_for_refund(session, scope.tenant_id, existing.id)
-                    if existing is not None
-                    else None
-                )
-                reply_id = (
-                    await _latest_assistant_id(session, context) if approval is not None else None
-                )
-                open_refunds = [
-                    OpenRefund(id=r.id, conversation_id=r.conversation_id, status=r.status)  # type: ignore[arg-type]
-                    for r in await open_refunds_for_order(session, scope.tenant_id, order.id)
-                ]
+    async with tenant_session(context.engine, scope.tenant_id) as session:
+        order = await get_order_by_number(session, scope.tenant_id, scope.customer_id, order_number)
         if order is None:
-            return await _refused_or_noted(
-                runtime,
-                order_number,
-                status="ok",
-                summary="order not found",
-                text=templates.not_found(),
-                started=started,
+            existing = None
+            open_refunds: list[OpenRefund] = []
+        else:
+            existing = await find_unfinished_for_order(
+                session, scope.tenant_id, conversation.id, order.id
             )
-        if approval is not None and reply_id is not None:
-            logger.info("refund_policy re-entry for an unfinished refund")
-            return _awaiting(reply_id, approval.id)
+            # Re-entry: an earlier run of this turn saved the request and died before it
+            # returned. The refund may be `approved` by now and would fail rule 5 against
+            # itself, so the policy is skipped and the run goes on to the gate (E1).
+            approval = (
+                await get_for_refund(session, scope.tenant_id, existing.id)
+                if existing is not None
+                else None
+            )
+            reply_id = (
+                await _latest_assistant_id(session, context) if approval is not None else None
+            )
+            open_refunds = [
+                OpenRefund(id=r.id, conversation_id=r.conversation_id, status=r.status)  # type: ignore[arg-type]
+                for r in await open_refunds_for_order(session, scope.tenant_id, order.id)
+            ]
+    if order is None:
+        return await _refused_or_noted(
+            runtime,
+            order_number,
+            status="ok",
+            summary="order not found",
+            text=templates.not_found(),
+            started=started,
+        )
+    if approval is not None and reply_id is not None:
+        logger.info("refund_policy re-entry for an unfinished refund")
+        return _awaiting(reply_id, approval.id)
 
-        facts = order_facts(order)
-        policy = check_refund_policy(
-            facts,
-            item_facts(order),
-            context.clock(),
-            open_refunds=open_refunds,
-            conversation_id=conversation.id,
+    facts = order_facts(order)
+    policy = check_refund_policy(
+        facts,
+        item_facts(order),
+        context.clock(),
+        open_refunds=open_refunds,
+        conversation_id=conversation.id,
+    )
+    if not policy.eligible:
+        failed = [rule for rule in policy.rules if not rule.passed]
+        return await _refused_or_noted(
+            runtime,
+            order_number,
+            status="refused",
+            summary="ineligible, failed rules " + ", ".join(str(r.rule) for r in failed),
+            text=templates.ineligible(facts, failed),
+            started=started,
         )
-        if not policy.eligible:
-            failed = [rule for rule in policy.rules if not rule.passed]
-            return await _refused_or_noted(
-                runtime,
-                order_number,
-                status="refused",
-                summary="ineligible, failed rules " + ", ".join(str(r.rule) for r in failed),
-                text=templates.ineligible(facts, failed),
-                started=started,
-            )
-        text = templates.awaiting_review(facts, policy.amount_cents)
-        outcome = await request_refund(
-            context.engine,
-            scope,
-            conversation.id,
-            facts,
-            policy,
-            draft["reason"] or "",
-            lambda _refund_id: text,
+    text = templates.awaiting_review(facts, policy.amount_cents)
+    outcome = await request_refund(
+        context.engine,
+        scope,
+        conversation.id,
+        facts,
+        policy,
+        draft["reason"] or "",
+        lambda _refund_id: text,
+    )
+    if isinstance(outcome, Conflict):
+        return await _refused_or_noted(
+            runtime,
+            order_number,
+            status="refused",
+            summary="rule 5: the order already has a refund",
+            text=templates.already_refunded(facts),
+            started=started,
         )
-        if isinstance(outcome, Conflict):
-            return await _refused_or_noted(
-                runtime,
-                order_number,
-                status="refused",
-                summary="rule 5: the order already has a refund",
-                text=templates.already_refunded(facts),
-                started=started,
-            )
-        if isinstance(outcome, Created):
-            runtime.stream_writer(ToolCallEvent(name="request_refund", status="ok"))
-            runtime.stream_writer(TokenEvent(text=text))
-            return _awaiting(str(outcome.message_id), outcome.approval_id, text)
-        # Replayed: the request already exists and says "awaiting review" once. Point the
-        # turn's reply at that message and write nothing new.
-        async with tenant_session(context.engine, scope.tenant_id) as session:
-            reply_id = await _latest_assistant_id(session, context)
-        if reply_id is None:
-            raise RuntimeError("a replayed refund has no awaiting-review message")
-        return _awaiting(reply_id, outcome.approval_id)
-    except Exception:
-        logger.exception("The refund policy step failed")
-        runtime.stream_writer(ErrorEvent(code="internal", message=ERROR_MESSAGES["internal"]))
-        return failed_update()
+    if isinstance(outcome, Created):
+        runtime.stream_writer(ToolCallEvent(name="request_refund", status="ok"))
+        runtime.stream_writer(TokenEvent(text=text))
+        return _awaiting(str(outcome.message_id), outcome.approval_id, text)
+    # Replayed: the request already exists and says "awaiting review" once. Point the
+    # turn's reply at that message and write nothing new.
+    async with tenant_session(context.engine, scope.tenant_id) as session:
+        reply_id = await _latest_assistant_id(session, context)
+    if reply_id is None:
+        raise RuntimeError("a replayed refund has no awaiting-review message")
+    return _awaiting(reply_id, outcome.approval_id)
 
 
 def route_after_policy(state: ConversationState) -> str:

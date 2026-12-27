@@ -145,13 +145,15 @@ async def test_a_second_lock_on_one_conversation_is_refused_until_release(
 
 # AC30 (a killed connection frees the lock: Postgres ends the session)
 async def test_terminating_the_lock_connection_frees_the_lock(
-    lock_engine: AsyncEngine, owner_conn: psycopg.Connection
+    lock_engine: AsyncEngine, app_conn: psycopg.Connection
 ) -> None:
     conversation = uuid4()
     held = await try_lock_conversation(lock_engine, conversation)
     assert held is not None
 
-    owner_conn.execute("SELECT pg_terminate_backend(%s)", (held.backend_pid,))
+    # From an app-role connection: the lock connection is the same role, so no extra privilege
+    # (such as the CI owner's missing pg_signal_backend) is needed.
+    app_conn.execute("SELECT pg_terminate_backend(%s)", (held.backend_pid,))
 
     async def free() -> Any:
         return await try_lock_conversation(lock_engine, conversation)

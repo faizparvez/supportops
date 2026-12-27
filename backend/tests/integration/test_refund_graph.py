@@ -738,3 +738,59 @@ async def test_a_replayed_notify_outcome_adds_no_second_message(
         ids = [m.id for m in state.values["messages"] if m.type == "ai"]
         assert len(ids) == len(set(ids)) == 2
         assert await runner.is_finished(chat.conversation)
+
+
+# AC18 (a resume that fails inside `refund_policy` leaves the step pending, so a retry works)
+async def test_a_resume_that_fails_inside_refund_policy_can_be_retried(
+    make_chat: MakeChat, monkeypatch: pytest.MonkeyPatch, app_database_url: Any, migrated: None
+) -> None:
+    from supportops.graph.nodes import refund as refund_nodes
+
+    real_request = refund_nodes.request_refund
+    real_find = refund_nodes.find_unfinished_for_order
+    dying = True
+    failures = 1
+
+    async def request_then_die(*args: Any, **kwargs: Any) -> Any:
+        result = await real_request(*args, **kwargs)
+        if dying:
+            raise Killed
+        return result
+
+    async def flaky_find(*args: Any, **kwargs: Any) -> Any:
+        nonlocal failures
+        if not dying and failures:
+            failures -= 1
+            raise RuntimeError("database hiccup")
+        return await real_find(*args, **kwargs)
+
+    monkeypatch.setattr(refund_nodes, "request_refund", request_then_die)
+    monkeypatch.setattr(refund_nodes, "find_unfinished_for_order", flaky_find)
+    from support.graph import checkpoint_settings
+    from supportops.graph.runner import open_graph_runner
+
+    async with open_graph_runner(checkpoint_settings(app_database_url)) as runner:
+        assert runner is not None
+        chat = await make_chat(
+            intent_steps("refund"), details_steps(refund_request()), runner=runner
+        )
+        with pytest.raises(Killed):
+            await chat.say(f"Please refund {ORDER}, too small")
+        decided = decide(chat, "approved")
+        dying = False
+
+        with pytest.raises(RuntimeError, match="database hiccup"):
+            await resume(chat, decided)
+        # The failed step is still pending, and nothing was executed or announced.
+        assert (await chat.state()).next == ("refund_policy",)
+        assert refund_status(chat) == "approved"
+        assert chat.replies() == [awaiting_text()]
+
+        outcome = await resume(chat, decided)
+
+        assert outcome in ("continued", "resumed")
+        assert refund_status(chat) == "executed"
+        executed = [t for t in chat.tool_rows() if t[0] == "execute_mock_refund"]
+        assert executed == [("execute_mock_refund", "ok", "mock refund of 5000 cents executed")]
+        assert chat.replies() == [awaiting_text(), templates.approved(FACTS, 5000)]
+        assert await runner.is_finished(chat.conversation)

@@ -28,7 +28,7 @@ _KEY = "hashtextextended('conversation:' || :id, 0)"
 
 
 def build_lock_engine(settings: Settings) -> AsyncEngine | None:
-    """The engine that opens lock connections, or None when there is no app database.
+    """The engine that opens lock connections, or None when there is no usable app database.
 
     It uses the app role (so no tenant data is reachable beyond what RLS allows) and no pool:
     each lock is a connection opened on acquire and closed on release. AUTOCOMMIT means the
@@ -36,13 +36,21 @@ def build_lock_engine(settings: Settings) -> AsyncEngine | None:
     """
     if settings.app_database_url is None:
         return None
-    return create_async_engine(
-        settings.app_database_url.get_secret_value(),
-        poolclass=NullPool,
-        isolation_level="AUTOCOMMIT",
-        hide_parameters=True,
-        connect_args=CONNECT_ARGS,
-    )
+    try:
+        return create_async_engine(
+            settings.app_database_url.get_secret_value(),
+            poolclass=NullPool,
+            isolation_level="AUTOCOMMIT",
+            hide_parameters=True,
+            connect_args=CONNECT_ARGS,
+        )
+    except Exception as exc:
+        # Class name only: SQLAlchemy puts the URL it couldn't parse in the message. Like
+        # `open_database`, a bad URL must not stop the app from starting (`/health` reports it).
+        logger.error(
+            "APP_DATABASE_URL can't be used for conversation locks: %s", type(exc).__name__
+        )
+        return None
 
 
 class ConversationLock:
