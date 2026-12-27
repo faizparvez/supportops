@@ -1,11 +1,11 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { LifeBuoy } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Navigate, useNavigate } from 'react-router'
 
 import { fetchMe, logout, type Role, type UserInfo } from '@/api/auth'
 import { UnauthorizedError } from '@/api/client'
 import { SessionExpired } from '@/components/SessionExpired'
+import { Mark } from '@/components/site/Logo'
 import { Button } from '@/components/ui/button'
 import { errorMessage } from '@/lib/errors'
 
@@ -36,14 +36,12 @@ export function SignedInPage({ role, title, children }: Props) {
     <main className="mx-auto flex min-h-screen max-w-3xl flex-col gap-5 px-4 py-5 sm:px-6">
       <header className="flex items-center justify-between gap-3 rounded-xl border bg-card px-4 py-3 shadow-xs">
         <div className="flex min-w-0 items-center gap-3">
-          <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground">
-            <LifeBuoy aria-hidden="true" className="size-5" />
-          </span>
+          <Mark className="size-9 shrink-0" />
           <div className="min-w-0">
             <p className="truncate text-xs font-medium text-muted-foreground">
               {me.data?.tenant_name ?? 'SupportOps'}
             </p>
-            <h1 className="truncate text-lg font-semibold leading-tight">{title}</h1>
+            <h1 className="truncate font-display text-xl font-semibold leading-tight tracking-tight">{title}</h1>
           </div>
         </div>
         <Button variant="outline" disabled={signOut.isPending} onClick={() => signOut.mutate()}>

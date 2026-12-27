@@ -2,12 +2,20 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/geist";
+@import "@fontsource-variable/bricolage-grotesque";
 
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
     --font-heading: var(--font-sans);
     --font-sans: 'Geist Variable', sans-serif;
+    --font-display: 'Bricolage Grotesque Variable', 'Geist Variable', sans-serif;
+    --color-deep: var(--deep);
+    --color-deep-foreground: var(--deep-foreground);
+    --color-deep-muted: var(--deep-muted);
+    --color-deep-accent: var(--deep-accent);
+    --color-deep-amber: var(--deep-amber);
+    --color-mint: var(--mint);
     --color-success: var(--success);
     --color-success-foreground: var(--success-foreground);
     --color-success-soft: var(--success-soft);
@@ -98,6 +106,13 @@
     --chart-4: oklch(0.371 0 0);
     --chart-5: oklch(0.269 0 0);
     --radius: 0.625rem;
+    /* Marketing surfaces (docs/design/design-system.md, "Product pages"). */
+    --deep: #0b2e2b;
+    --deep-foreground: #f0fdfa;
+    --deep-muted: #a9cdc7;
+    --deep-accent: #5eead4;
+    --deep-amber: #fcd34d;
+    --mint: #e6f4f0;
     --sidebar: #ffffff;
     --sidebar-foreground: #0f172a;
     --sidebar-primary: #0f766e;
