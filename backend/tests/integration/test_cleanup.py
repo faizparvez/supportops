@@ -19,7 +19,16 @@ from support.api import api_client
 from support.counters import reset_rate_counters
 from support.graph import save_thread, thread_rows
 from support.settings import make_settings
-from support.tenants import insert_conversation, insert_message, set_tenant, snapshot
+from support.tenants import (
+    insert_approval,
+    insert_conversation,
+    insert_message,
+    insert_refund,
+    insert_ticket,
+    insert_tool_call,
+    set_tenant,
+    snapshot,
+)
 from supportops.config import Settings
 from supportops.db.engine import Database
 from supportops.db.repositories.orders import copy_orders
@@ -133,6 +142,72 @@ async def test_expired_demo_customers_conversations_and_messages_go(
     assert {id_ for id_, row in after.items() if str(kept) in row} == {
         id_ for id_, row in before.items() if str(kept) in row
     }
+
+
+def add_actions(conn: psycopg.Connection, tenant: SampleTenant, customer_id: UUID) -> set[UUID]:
+    """A conversation with a refund, its approval, a ticket and a tool call; returns their ids."""
+    conversation_id = add_conversation(conn, tenant, customer_id)
+    with conn.transaction():
+        set_tenant(conn, tenant.id)
+        [row] = conn.execute(
+            "SELECT id FROM orders WHERE tenant_id = %s AND customer_id = %s LIMIT 1",
+            (tenant.id, customer_id),
+        ).fetchall()
+        refund_id, approval_id, ticket_id, tool_call_id = uuid4(), uuid4(), uuid4(), uuid4()
+        insert_refund(
+            conn,
+            refund_id=refund_id,
+            tenant_id=tenant.id,
+            conversation_id=conversation_id,
+            order_id=row[0],
+            customer_id=customer_id,
+        )
+        insert_approval(
+            conn,
+            approval_id=approval_id,
+            tenant_id=tenant.id,
+            conversation_id=conversation_id,
+            refund_id=refund_id,
+        )
+        insert_ticket(
+            conn,
+            ticket_id=ticket_id,
+            tenant_id=tenant.id,
+            conversation_id=conversation_id,
+            customer_id=customer_id,
+        )
+        insert_tool_call(
+            conn, tool_call_id=tool_call_id, tenant_id=tenant.id, conversation_id=conversation_id
+        )
+    return {refund_id, approval_id, ticket_id, tool_call_id}
+
+
+# Spec 06, AC23 (CR3: refunds, approvals, tickets and tool calls cascade from the expired user)
+@pytest.mark.integration
+async def test_expired_demo_customers_refunds_approvals_tickets_and_tool_calls_go(
+    graph_runner: GraphRunner,
+    app_engine: AsyncEngine,
+    seed_database: SeedDatabase,
+    owner_conn: psycopg.Connection,
+) -> None:
+    await seed_database()
+    now = datetime.now(UTC)
+    active = await add_demo_customer(
+        app_engine, VELOURA, now=now, expires_at=now + timedelta(minutes=1)
+    )
+    expired = await add_demo_customer(
+        app_engine, VELOURA, now=now, expires_at=now - timedelta(seconds=1)
+    )
+    kept = add_actions(owner_conn, VELOURA, active)
+    gone = add_actions(owner_conn, VELOURA, expired)
+    before = all_rows(owner_conn)
+    assert (kept | gone) <= before.keys()
+
+    assert await purge_expired_demo_users(app_engine, now, graph_runner) == 1
+
+    after = all_rows(owner_conn)
+    assert gone.isdisjoint(after), "every action row of the expired customer is gone"
+    assert {id_: after[id_] for id_ in kept} == {id_: before[id_] for id_ in kept}
 
 
 # Spec 06, AC23 (checkpoints hold raw conversation text outside RLS, so they go with the user)

@@ -404,6 +404,38 @@ async def test_a_rerun_while_requested_adds_no_second_awaiting_message(
     assert any(isinstance(e, AwaitingApprovalEvent) for e in again)
 
 
+# AC5, AC20 (CR4: another customer's order number in the same tenant is "not found", exactly like
+# an order that does not exist, and nothing is written for it)
+async def test_a_refund_for_another_customers_order_is_not_found(
+    make_chat: MakeChat, owner_conn: psycopg.Connection, two_tenants: TwoTenants
+) -> None:
+    # Order numbers are only unique per customer, so give customer A2's order a number that
+    # customer A1 does not have. It is delivered and inside the window, so only ownership can
+    # stop the refund.
+    other_order, number = two_tenants.a2.orders[0].id, "VO-29999"
+    with owner_conn.transaction():
+        set_tenant(owner_conn, two_tenants.a.id)
+        owner_conn.execute(
+            "UPDATE orders SET order_number = %s, status = 'delivered', delivered_at = %s"
+            " WHERE tenant_id = %s AND id = %s",
+            (number, NOW - timedelta(days=5), two_tenants.a.id, other_order),
+        )
+    chat = await make_chat(intent_steps("refund"), details_steps(refund_request(number)))
+
+    await chat.say(f"Refund {number}, too small")
+
+    assert chat.replies() == [templates.not_found()]
+    assert chat.tool_rows() == [("request_refund", "ok", "order not found")]
+    assert chat.approvals() == [] and await chat.pending_action() is None
+    [(refunds,)] = chat.rows(
+        "SELECT count(*) FROM refunds WHERE tenant_id = %s AND order_id = %s",
+        two_tenants.a.id,
+        other_order,
+    )
+    assert refunds == 0
+    assert chat.status() == "active"
+
+
 # AC19 (words in the chat can never decide an approval)
 async def test_chat_cannot_approve_a_refund(make_chat: MakeChat) -> None:
     chat = await make_chat(intent_steps("refund", "question"), details_steps(refund_request()))

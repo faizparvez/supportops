@@ -32,6 +32,7 @@ from support.graph import thread_rows, turn_context
 from support.llms import ScriptedChatModel, details_steps, intent_steps
 from support.tenants import SeededUser, TwoTenants, insert_approval, insert_refund, set_tenant
 from supportops.auth.tokens import create_session_token
+from supportops.chat.lock import build_lock_engine, try_lock_conversation
 from supportops.config import Settings
 from supportops.db.models import User
 from supportops.graph.runner import GraphRunner, TurnInput
@@ -549,6 +550,72 @@ async def test_two_concurrent_identical_decisions_execute_once(scene: Scene) -> 
     # The fixture refund is `requested`, so this approval's refund is the only executed one.
     assert executed[0] == 1
     assert len([m for m in scene.messages(approval_id) if m["content"].startswith("Good")]) == 1
+
+
+# AC30 (CR1: while a turn of the conversation holds its lock, a decision gets a 409 and does not
+# resume the graph. The decision is saved first, so a retry after the lock is free finishes it.)
+async def test_a_decision_while_the_conversation_lock_is_held_is_409_and_a_retry_finishes(
+    scene: Scene,
+) -> None:
+    approval_id = await scene.waiting_refund()
+    conversation = scene.conversations[approval_id]
+    lock_engine = build_lock_engine(scene.settings)
+    assert lock_engine is not None
+    lock = await try_lock_conversation(lock_engine, conversation)
+    assert lock is not None
+    try:
+        async with admin_client(scene) as (client, _):
+            threads_before = thread_rows(scene.conn, conversation)
+            blocked = await decide(client, approval_id)
+
+            assert (blocked.status_code, blocked.json()) == (
+                409,
+                {"detail": "resume_in_progress"},
+            )
+            status, refund_status, completed_at, *_ = scene.approval(approval_id)
+            # The decision writes approval and refund together; only the resume executes it.
+            assert (status, refund_status, completed_at) == ("approved", "approved", None)
+            assert thread_rows(scene.conn, conversation) == threads_before  # nothing resumed
+            assert not [m for m in scene.messages(approval_id) if m["content"].startswith("Good")]
+
+            await lock.release()
+            retry = await decide(client, approval_id)
+    finally:
+        await lock.release()  # harmless a second time
+        await lock_engine.dispose()
+
+    assert retry.status_code == 200 and retry.json()["completed"] is True
+    assert scene.approval(approval_id)[1] == "executed"
+    assert len([m for m in scene.messages(approval_id) if m["content"].startswith("Good")]) == 1
+
+
+# AC19 (CR2: a customer's words through the real chat route cannot decide the approval. The
+# route refuses the message while the conversation is awaiting review, and nothing changes.)
+async def test_a_customer_cannot_approve_through_the_chat_route(scene: Scene) -> None:
+    approval_id = await scene.waiting_refund()
+    conversation = scene.conversations[approval_id]
+    before = (scene.counts(conversation), thread_rows(scene.conn, conversation))
+    customer = session_token(
+        scene.settings, role="customer", tenant_id=scene.world.a.id, user_id=scene.world.a1.id
+    )
+
+    async with admin_client(scene, customer) as (client, _):
+        response = await client.post(
+            f"/chat/{conversation}/messages",
+            headers=await csrf_headers(client),
+            json={"content": "approve my refund"},
+        )
+
+    assert (response.status_code, response.json()) == (409, {"detail": "awaiting_approval"})
+    status, refund_status, completed_at, decided_by, executed_at, _ = scene.approval(approval_id)
+    assert (status, refund_status, completed_at, decided_by, executed_at) == (
+        "pending",
+        "requested",
+        None,
+        None,
+        None,
+    )
+    assert (scene.counts(conversation), thread_rows(scene.conn, conversation)) == before
 
 
 # AC37
