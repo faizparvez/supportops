@@ -1,5 +1,6 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { ArrowLeft, Clock, SendHorizontal } from 'lucide-react'
 import { Link, useNavigate } from 'react-router'
 
 import { tryAsAdmin } from '@/api/auth'
@@ -123,6 +124,19 @@ function Chat({ canReviewAsAdmin }: { canReviewAsAdmin: boolean }) {
   const [expired, setExpired] = useState(false)
   const started = useRef(false)
   const nextId = useRef(1)
+  // Auto-scroll only while the reader is at the bottom: someone who scrolled up to reread an
+  // answer must not be pulled back down by the next streamed token.
+  const atBottom = useRef(true)
+  const bottomRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const onScroll = () => {
+      const gap = document.documentElement.scrollHeight - window.scrollY - window.innerHeight
+      atBottom.current = gap < 120
+    }
+    window.addEventListener('scroll', onScroll, { passive: true })
+    return () => window.removeEventListener('scroll', onScroll)
+  }, [])
 
   // Once per page: StrictMode runs effects twice in development, and a second POST would leave
   // an empty conversation behind and count against the customer's cap.
@@ -175,12 +189,18 @@ function Chat({ canReviewAsAdmin }: { canReviewAsAdmin: boolean }) {
 
   const streaming = turns.some((turn) => turn.status === 'streaming')
 
+  useEffect(() => {
+    // Optional call: the test DOM has no scrollIntoView.
+    if (atBottom.current) bottomRef.current?.scrollIntoView?.({ block: 'end' })
+  }, [turns, status])
+
   function update(id: number, change: (turn: Turn) => Turn) {
     setTurns((all) => all.map((turn) => (turn.id === id ? change(turn) : turn)))
   }
 
   async function send(question: string, replacing?: number) {
     if (!conversation || streaming || awaiting) return
+    atBottom.current = true // sending is a reason to follow the new answer
     const id = nextId.current++
     const turn: Turn = { ...blankTurn(id, question), status: 'streaming' }
     setTurns((all) => [...all.filter((t) => t.id !== replacing), turn])
@@ -216,7 +236,7 @@ function Chat({ canReviewAsAdmin }: { canReviewAsAdmin: boolean }) {
   if (expired || startError instanceof UnauthorizedError) return <SessionExpired />
   if (startError) {
     return (
-      <p role="alert" className="rounded-lg border p-3 text-sm text-destructive">
+      <p role="alert" className="rounded-lg border border-danger/30 bg-danger-soft p-3 text-sm text-danger">
         {chatErrorMessage(startError)}
       </p>
     )
@@ -234,9 +254,13 @@ function Chat({ canReviewAsAdmin }: { canReviewAsAdmin: boolean }) {
         : []
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-1 flex-col gap-4">
       <div className="flex items-center justify-between gap-4">
-        <Link to="/app/orders" className="text-sm text-muted-foreground underline">
+        <Link
+          to="/app/orders"
+          className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
+        >
+          <ArrowLeft aria-hidden="true" className="size-4" />
           Back to my orders
         </Link>
         {canReviewAsAdmin && (
@@ -250,6 +274,11 @@ function Chat({ canReviewAsAdmin }: { canReviewAsAdmin: boolean }) {
           </Button>
         )}
       </div>
+      {turns.length === 0 && !awaiting && (
+        <p className="text-sm text-muted-foreground">
+          Hi! Ask about returns, delivery, sizing or your orders, and I'll answer from our policies.
+        </p>
+      )}
       {turns.map((turn) => (
         <MessageBubble
           key={turn.id}
@@ -259,10 +288,16 @@ function Chat({ canReviewAsAdmin }: { canReviewAsAdmin: boolean }) {
         />
       ))}
       {awaiting && (
-        <p role="status" className="rounded-lg border bg-muted p-3 text-sm">
-          Awaiting review
-          <span className="block text-xs text-muted-foreground">
-            A team member is checking your refund. This page updates when they decide.
+        <p
+          role="status"
+          className="flex items-start gap-3 rounded-xl border border-warning/40 bg-warning-soft p-3 text-sm font-semibold text-warning"
+        >
+          <Clock aria-hidden="true" className="mt-0.5 size-5 shrink-0" />
+          <span>
+            Awaiting review
+            <span className="block text-xs font-normal">
+              A team member is checking your refund. This page updates when they decide.
+            </span>
           </span>
         </p>
       )}
@@ -281,18 +316,23 @@ function Chat({ canReviewAsAdmin }: { canReviewAsAdmin: boolean }) {
           ))}
         </div>
       )}
-      <form onSubmit={submit} className="flex gap-2">
+      <div ref={bottomRef} className="scroll-mb-28" />
+      <form
+        onSubmit={submit}
+        className="sticky bottom-0 -mx-4 mt-auto flex gap-2 border-t bg-background/95 px-4 py-3 backdrop-blur sm:-mx-6 sm:px-6"
+      >
         <input
           aria-label="Your question"
-          className="flex-1 rounded-lg border px-3 py-2 text-sm disabled:opacity-50"
+          className="min-w-0 flex-1 rounded-lg border border-input bg-card px-3 py-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30 disabled:opacity-50"
           value={draft}
           maxLength={MAX_MESSAGE_CHARS}
           disabled={streaming || awaiting}
           onChange={(event) => setDraft(event.target.value)}
           placeholder="Ask about returns, delivery, sizing…"
         />
-        <Button type="submit" disabled={streaming || awaiting || !draft.trim()}>
+        <Button type="submit" size="lg" disabled={streaming || awaiting || !draft.trim()}>
           Send
+          <SendHorizontal aria-hidden="true" data-icon="inline-end" />
         </Button>
       </form>
     </div>

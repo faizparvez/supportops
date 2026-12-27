@@ -1,10 +1,21 @@
 import { useQuery } from '@tanstack/react-query'
+import {
+  CheckCircle2,
+  MessageCircle,
+  Package,
+  RotateCcw,
+  Truck,
+  XCircle,
+  type LucideIcon,
+} from 'lucide-react'
 import { Link } from 'react-router'
 
 import { UnauthorizedError } from '@/api/client'
 import { fetchOrders, type Order } from '@/api/orders'
 import { SessionExpired } from '@/components/SessionExpired'
 import { ErrorNotice, SignedInPage } from '@/components/SignedInPage'
+import { Button } from '@/components/ui/button'
+import { StatusBadge, type Tone } from '@/components/ui/status-badge'
 
 const dateFormat = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium' })
 const formatDate = (iso: string) => dateFormat.format(new Date(iso))
@@ -12,14 +23,31 @@ const formatDate = (iso: string) => dateFormat.format(new Date(iso))
 const formatMoney = (cents: number, currency: string) =>
   new Intl.NumberFormat('en-US', { style: 'currency', currency }).format(cents / 100)
 
+/** Colour and icon per order status; an unknown status falls back to neutral. */
+const STATUS_STYLE: Record<string, { tone: Tone; icon: LucideIcon }> = {
+  delivered: { tone: 'success', icon: CheckCircle2 },
+  shipped: { tone: 'info', icon: Truck },
+  cancelled: { tone: 'danger', icon: XCircle },
+  returned: { tone: 'warning', icon: RotateCcw },
+  refunded: { tone: 'warning', icon: RotateCcw },
+}
+
 export default function OrdersPage() {
   return (
     <SignedInPage role="customer" title="My orders">
       {() => (
         <>
-          <Link to="/app/chat" className="text-sm underline">
-            Ask a question about returns, delivery or sizing
-          </Link>
+          {/* asChild + className: cn() lets whitespace-normal replace the button's nowrap. */}
+          <Button
+            asChild
+            size="lg"
+            className="h-auto min-h-11 w-full px-4 py-2.5 text-center text-base whitespace-normal sm:w-fit"
+          >
+            <Link to="/app/chat">
+              <MessageCircle aria-hidden="true" />
+              Ask a question about returns, delivery or sizing
+            </Link>
+          </Button>
           <OrderList />
         </>
       )}
@@ -45,16 +73,17 @@ function OrderList() {
 }
 
 function OrderCard({ order }: { order: Order }) {
+  const style = STATUS_STYLE[order.status] ?? { tone: 'neutral' as const, icon: Package }
   return (
     <article
       aria-label={`Order ${order.order_number}`}
-      className="flex flex-col gap-3 rounded-lg border p-4 text-sm"
+      className="flex flex-col gap-3 rounded-xl border bg-card p-4 text-sm shadow-xs"
     >
       <div className="flex items-center justify-between gap-4">
-        <h2 className="font-medium">{order.order_number}</h2>
-        <span className="rounded-full bg-muted px-2.5 py-0.5 text-xs">
+        <h2 className="font-semibold">{order.order_number}</h2>
+        <StatusBadge tone={style.tone} icon={style.icon}>
           {order.status[0].toUpperCase() + order.status.slice(1)}
-        </span>
+        </StatusBadge>
       </div>
       <div className="flex flex-wrap gap-x-4 text-muted-foreground">
         <span>Placed {formatDate(order.placed_at)}</span>
@@ -74,7 +103,7 @@ function OrderCard({ order }: { order: Order }) {
           </li>
         ))}
       </ul>
-      <p className="text-right font-medium">{formatMoney(order.total_cents, order.currency)}</p>
+      <p className="border-t pt-3 text-right font-semibold tabular-nums">{formatMoney(order.total_cents, order.currency)}</p>
     </article>
   )
 }

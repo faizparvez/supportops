@@ -43,11 +43,11 @@ export function MessageBubble({ turn, onTalkToPerson, onRetry }: Props) {
   return (
     <article className="flex flex-col gap-2" aria-label={turn.question ? `Question: ${turn.question}` : 'Assistant message'}>
       {turn.question && (
-        <p className="self-end rounded-lg bg-primary px-3 py-2 text-sm text-primary-foreground">
+        <p className="max-w-[85%] self-end rounded-2xl rounded-br-sm bg-primary px-3.5 py-2 text-sm break-words whitespace-pre-wrap text-primary-foreground">
           {turn.question}
         </p>
       )}
-      <div className="flex flex-col gap-2 self-start rounded-lg border px-3 py-2 text-sm">
+      <div className="flex max-w-[92%] flex-col gap-2 self-start rounded-2xl rounded-bl-sm border bg-card px-3.5 py-2.5 text-sm leading-relaxed break-words shadow-xs">
         {turn.text && <p className="whitespace-pre-wrap">{renderBold(displayMarkers(turn.text))}</p>}
         {turn.status === 'streaming' && (
           <p role="status" className="text-xs text-muted-foreground">
@@ -55,7 +55,7 @@ export function MessageBubble({ turn, onTalkToPerson, onRetry }: Props) {
           </p>
         )}
         {turn.status === 'done' && turn.citations.length > 0 && (
-          <div className="flex flex-wrap gap-1.5" aria-label="Sources">
+          <div className="relative flex flex-wrap gap-1.5" aria-label="Sources">
             {turn.citations.map((citation) => (
               <CitationChip key={citation.label} citation={citation} />
             ))}
@@ -74,7 +74,7 @@ export function MessageBubble({ turn, onTalkToPerson, onRetry }: Props) {
         )}
         {turn.status === 'error' && (
           <div className="flex items-center gap-2">
-            <p role="alert" className="text-destructive">
+            <p role="alert" className="text-danger">
               {turn.errorMessage}
             </p>
             <Button variant="outline" size="sm" onClick={onRetry}>
