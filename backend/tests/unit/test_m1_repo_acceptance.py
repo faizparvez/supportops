@@ -137,6 +137,7 @@ def test_tenant_context_is_never_session_level() -> None:
 
 
 # AC27 (relative URLs only: an absolute one would be cross-origin and lose the Lax cookie)
+# Links to the author's GitHub are allowed: they are not API calls, so they cannot lose the cookie.
 def test_frontend_has_no_hardcoded_api_origin() -> None:
     sources = [
         p for p in (REPO_ROOT / "frontend" / "src").rglob("*") if p.suffix in {".ts", ".tsx"}
@@ -146,7 +147,9 @@ def test_frontend_has_no_hardcoded_api_origin() -> None:
     hits = [
         path.relative_to(REPO_ROOT).as_posix()
         for path in sources
-        if re.search(r"https?://|VITE_API_URL", path.read_text(encoding="utf-8"))
+        if re.search(
+            r"https?://(?!github\.com/faizparvez\b)|VITE_API_URL", path.read_text(encoding="utf-8")
+        )
     ]
     assert hits == []
 
