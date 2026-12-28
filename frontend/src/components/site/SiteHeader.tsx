@@ -1,7 +1,5 @@
 import { Link } from 'react-router'
 
-import { Button } from '@/components/ui/button'
-
 import { Mark } from './Logo'
 
 /**
@@ -32,14 +30,10 @@ export function SiteHeader({ minimal = false }: { minimal?: boolean }) {
             </a>
           </nav>
         )}
-        {minimal ? (
+        {minimal && (
           <Link to="/app" className="text-sm font-medium text-muted-foreground hover:text-foreground">
             Back to overview
           </Link>
-        ) : (
-          <Button asChild size="lg">
-            <Link to="/app/login">Try the live demo</Link>
-          </Button>
         )}
       </div>
     </header>

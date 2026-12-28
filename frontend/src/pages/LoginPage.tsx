@@ -6,6 +6,8 @@ import { useLocation, useNavigate } from 'react-router'
 import { SiteHeader } from '@/components/site/SiteHeader'
 import { adminLogin, tryAsAdmin, tryAsCustomer, type UserInfo } from '@/api/auth'
 import { Button } from '@/components/ui/button'
+import { usePageMeta } from '@/hooks/usePageMeta'
+import { SITE_DESCRIPTION } from '@/lib/siteMeta'
 import { adminLoginErrorMessage, errorMessage } from '@/lib/errors'
 
 const inputClass =
@@ -16,6 +18,7 @@ const inputClass =
  * demo accounts have no password, so the form only works for real seeded admins.
  */
 export default function LoginPage() {
+  usePageMeta('Try the demo | SupportOps', SITE_DESCRIPTION)
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const expired = (useLocation().state as { expired?: boolean } | null)?.expired === true
@@ -41,23 +44,15 @@ export default function LoginPage() {
   return (
     <div className="flex min-h-screen flex-col bg-background">
       <SiteHeader minimal />
-      {/* The grid sits in the header's own max-w-6xl box, so the logo and the text below it share
-          one left edge. On wide screens the deep panel is a full-bleed backdrop that ends at the
-          column boundary: from the page edge to the container's left plus 5/11 of its width. */}
-      <div className="relative flex-1">
-        <div
-          aria-hidden="true"
-          className="absolute inset-y-0 left-0 hidden w-[calc(max(0px,(100%-72rem)/2)+min(100%,72rem)*5/11)] bg-deep lg:block"
-        />
-        <div className="relative mx-auto grid h-full max-w-6xl lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]">
-        <aside className="bg-deep text-deep-foreground lg:bg-transparent">
-          <div className="flex h-full max-w-xl flex-col justify-center gap-8 px-4 py-10 sm:px-6 lg:max-w-lg lg:pr-10 lg:py-16">
+      <div className="grid flex-1 lg:grid-cols-2">
+        <aside className="flex bg-deep text-deep-foreground lg:items-center">
+          <div className="flex w-full flex-col gap-8 px-4 py-10 sm:px-6 lg:mx-auto lg:max-w-md lg:px-0">
             <div className="space-y-4">
               <h1 className="font-display text-4xl leading-[1.06] font-semibold tracking-tight text-balance md:text-5xl">
                 Try the agent in a demo store.
               </h1>
               <p className="text-deep-muted">
-                Explore Veloura Outfitters, a fictional clothing store. As a customer you get your
+                Explore Veloura Outfitters, a fictional store with mock refunds. As a customer you get your
                 own copy of the sample orders for 24 hours.
               </p>
             </div>
@@ -78,12 +73,11 @@ export default function LoginPage() {
                 </li>
               ))}
             </ol>
-            <p className="text-sm text-deep-muted">Portfolio demo. Refunds are mock: no real money moves.</p>
           </div>
         </aside>
 
         <main className="flex items-center">
-          <div className="mx-auto flex w-full max-w-md flex-col gap-5 px-4 py-10 sm:px-6 lg:mx-0 lg:max-w-lg lg:px-12">
+          <div className="mx-auto flex w-full max-w-md flex-col gap-5 px-4 py-10 sm:px-6 lg:px-0">
             <h2 className="font-display text-2xl font-semibold tracking-tight">Choose how to start</h2>
 
             {expired && !login.isError && (
@@ -149,7 +143,6 @@ export default function LoginPage() {
             </div>
           </div>
         </main>
-        </div>
       </div>
     </div>
   )

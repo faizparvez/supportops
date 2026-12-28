@@ -8,8 +8,11 @@ import { InboxReplay } from './InboxReplay'
 /** The first screen, on deep teal: what it is, two ways forward, and the inbox as the product. */
 export function Hero() {
   return (
-    <section aria-labelledby="hero-title" className="bg-deep text-deep-foreground">
-      <div className="mx-auto grid max-w-6xl items-center gap-12 px-4 py-12 sm:px-6 md:py-14 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-14 lg:py-12">
+    <section
+      aria-labelledby="hero-title"
+      className="flex min-h-[calc(100svh-4rem)] items-center bg-deep text-deep-foreground"
+    >
+      <div className="mx-auto grid w-full max-w-6xl items-center gap-12 px-4 py-12 sm:px-6 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-14">
         <div>
           <h1
             id="hero-title"
@@ -42,10 +45,12 @@ export function Hero() {
             </Button>
           </div>
           <p className="mt-4 text-sm text-deep-muted">
-            Portfolio demo: a fictional clothing store, mock refunds, one click to start.
+            Portfolio demo with a fictional store. Refunds are mock.
           </p>
         </div>
-        <InboxReplay />
+        <div className="lg:w-[90%] lg:justify-self-end">
+          <InboxReplay />
+        </div>
       </div>
     </section>
   )

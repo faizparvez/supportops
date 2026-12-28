@@ -37,8 +37,7 @@ export function FinalCta() {
             </Link>
           </Button>
           <p className="max-w-xl text-sm text-muted-foreground">
-            This is a portfolio demo. Veloura Outfitters is a fictional store, and refunds are mock:
-            no real money moves. The demo has a daily AI budget and says so when it runs out.
+            The demo has a daily AI budget and says so when it runs out.
           </p>
         </div>
       </div>

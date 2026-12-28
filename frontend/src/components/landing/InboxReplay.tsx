@@ -20,7 +20,7 @@ interface Row {
 const ROWS: Row[] = [
   {
     question: 'How long does delivery take?',
-    reply: 'Standard delivery takes 3 to 5 business days. Express takes 1 to 2.',
+    reply: 'Standard delivery takes 3 to 5 business days.',
     status: { tone: 'success', icon: Check, text: 'Answered' },
   },
   {
@@ -186,9 +186,6 @@ export function InboxReplay() {
           )
         })}
       </ol>
-      <p className="border-t bg-muted/60 px-4 py-2 text-xs text-muted-foreground sm:px-5">
-        Example with a fictional store. Refunds in the demo are mock: no real money moves.
-      </p>
-    </figure>
+</figure>
   )
 }

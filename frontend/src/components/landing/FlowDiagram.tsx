@@ -1,7 +1,7 @@
 import { ArrowDown, ArrowRight } from 'lucide-react'
 
-const box = 'fill-card stroke-border'
-const line = 'fill-none stroke-muted-foreground/60'
+const box = 'fill-card stroke-deep/35'
+const line = 'fill-none stroke-deep/50'
 
 /**
  * The conversation graph in one picture (backend/src/supportops/graph/builder.py). Wide screens
@@ -109,8 +109,8 @@ function FlowBox({
     <div
       className={
         'rounded-lg border px-3.5 py-2.5 ' +
-        (accent ? 'border-primary bg-primary-soft ' : 'bg-card ') +
-        (strong ? 'border-foreground/30' : '')
+        (accent ? 'border-primary bg-primary-soft ' : 'border-deep/35 bg-card ') +
+        (strong ? 'border-2' : '')
       }
     >
       <p className="text-sm font-semibold">{title}</p>
@@ -145,7 +145,7 @@ function Node({
         height={56}
         rx={10}
         className={accent ? 'fill-primary-soft stroke-primary' : box}
-        strokeWidth={strong || accent ? 1.5 : 1}
+        strokeWidth={strong || accent ? 2 : 1.25}
       />
       <text x={x + 14} y={y + 24} className="fill-foreground text-[14px] font-semibold">
         {title}

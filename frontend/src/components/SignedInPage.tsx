@@ -7,7 +7,9 @@ import { UnauthorizedError } from '@/api/client'
 import { SessionExpired } from '@/components/SessionExpired'
 import { Mark } from '@/components/site/Logo'
 import { Button } from '@/components/ui/button'
+import { usePageMeta } from '@/hooks/usePageMeta'
 import { errorMessage } from '@/lib/errors'
+import { SITE_DESCRIPTION } from '@/lib/siteMeta'
 
 interface Props {
   role: Role
@@ -20,6 +22,7 @@ interface Props {
  * each role may read is enforced by the API.
  */
 export function SignedInPage({ role, title, children }: Props) {
+  usePageMeta(`${title} | SupportOps`, SITE_DESCRIPTION)
   const navigate = useNavigate()
   const me = useQuery({ queryKey: ['me'], queryFn: fetchMe })
   const signOut = useMutation({

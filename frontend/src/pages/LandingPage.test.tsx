@@ -52,18 +52,17 @@ it('has one h1, section headings, and the calls to action', () => {
   for (const [name, id] of [['What it does', '#jobs'], ['How it works', '#how'], ['Control', '#control'], ['Under the hood', '#hood']]) {
     expect(within(screen.getByRole('navigation', { name: 'Page sections' })).getByRole('link', { name })).toHaveAttribute('href', id)
   }
-  expect(screen.getByRole('link', { name: 'View code' })).toHaveAttribute('href', 'https://github.com/faizparvez/supportops')
-  expect(screen.getByRole('link', { name: 'Source on GitHub' })).toHaveAttribute(
-    'href',
-    'https://github.com/faizparvez/supportops',
-  )
+  expect(screen.queryByRole('link', { name: 'View code' })).not.toBeInTheDocument()
+  const footer = within(screen.getByRole('contentinfo'))
+  expect(footer.getByRole('link', { name: 'GitHub' })).toHaveAttribute('href', 'https://github.com/faizparvez/supportops')
+  expect(footer.getByRole('link', { name: 'Faiz Parvez' })).toHaveAttribute('href', 'https://github.com/faizparvez')
 })
 
-it('says portfolio demo near the button and in the footer', () => {
+it('says portfolio demo once, under the hero buttons', () => {
   renderApp('/app')
 
-  expect(screen.getByText(/^Portfolio demo: a fictional clothing store/)).toBeInTheDocument()
-  expect(screen.getByRole('contentinfo')).toHaveTextContent('SupportOps is a portfolio demo')
+  expect(screen.getAllByText(/Portfolio demo with a fictional store\. Refunds are mock\./)).toHaveLength(1)
+  expect(screen.getByRole('contentinfo')).not.toHaveTextContent(/portfolio demo/i)
 })
 
 it('sets the page title and meta description, and restores them on leaving', () => {
@@ -137,15 +136,17 @@ it('starts paused on the finished inbox when the visitor prefers reduced motion'
   expect(view.getByText('Refund approved')).toBeVisible()
 })
 
-it('describes the problem in words and pictures, with no statistics', () => {
+it('shows the same refund by hand and with SupportOps, with no statistics', () => {
   renderApp('/app')
   const problem = screen.getByRole('region', {
     name: 'Support teams answer the same questions all day.',
   })
 
-  expect(within(problem).getByRole('list', { name: 'Examples of repeated questions' })).toBeInTheDocument()
-  expect(within(problem).getByRole('list', { name: 'Examples of scattered files' })).toBeInTheDocument()
-  expect(within(problem).getAllByRole('listitem').length).toBeGreaterThan(10)
+  expect(within(problem).getByRole('heading', { name: 'By hand today' })).toBeInTheDocument()
+  expect(within(problem).getByRole('heading', { name: 'With SupportOps' })).toBeInTheDocument()
+  expect(within(problem).getAllByRole('list')).toHaveLength(2)
+  expect(within(problem).getAllByRole('listitem')).toHaveLength(8)
+  expect(within(problem).getByText('You approve or reject')).toBeInTheDocument()
   expect(problem.textContent).not.toMatch(/\d+\s?%/)
 })
 
@@ -153,7 +154,7 @@ it('shows only the README results, with their caveats', () => {
   renderApp('/app')
   const proof = screen.getByRole('region', { name: 'Under the hood' })
 
-  for (const value of ['0.966', '0.925', '24 of 24', '0 in 261', '1807']) {
+  for (const value of ['0.966', '24 of 24', '0 in 261', '1807']) {
     expect(within(proof).getByText(value)).toBeInTheDocument()
   }
   expect(within(proof).getByText(/A scripted model stands in for the LLM/)).toBeInTheDocument()
@@ -164,7 +165,7 @@ it('shows only the README results, with their caveats', () => {
 it('claims no features it lacks', () => {
   renderApp('/app')
 
-  expect(screen.getByText(/refunds are mock/)).toBeInTheDocument()
+  expect(screen.getByText(/Refunds are mock/)).toBeInTheDocument()
   expect(screen.getByText(/Uploads are off in the public demo/)).toBeInTheDocument()
   expect(document.body.textContent ?? '').not.toMatch(/PII|prompt.injection|testimonial|integrat/i)
 })

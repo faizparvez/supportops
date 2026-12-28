@@ -5,6 +5,8 @@
 @import "@fontsource-variable/bricolage-grotesque";
 
 @custom-variant dark (&:is(.dark *));
+/* Wide and tall enough for the stacking cards; phones and short screens stack normally. */
+@custom-variant tall (@media (min-width: 768px) and (min-height: 700px));
 
 @theme inline {
     --font-heading: var(--font-sans);
