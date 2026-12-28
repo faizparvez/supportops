@@ -15,6 +15,8 @@ function turnWith(text: string): Turn {
     abstained: false,
     contactShown: false,
     errorMessage: null,
+    intent: null,
+    steps: [],
   }
 }
 

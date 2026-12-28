@@ -24,12 +24,19 @@ export interface ConversationSummary {
   updated_at: string
 }
 
+/** A tool the assistant ran and how it ended. Nothing else about the call reaches the client. */
+export interface Step {
+  name: string
+  status: string
+}
+
 export interface SavedMessage {
   id: string
   role: string
   content: string
   citations: Record<string, unknown>[]
   created_at: string
+  steps: Step[]
 }
 
 export interface ConversationDetail {
@@ -69,6 +76,7 @@ export type ChatEvent =
       abstained: boolean
       reason: string | null
     }
+  | { type: 'intent'; intent: string }
   | { type: 'tool_call'; name: string; status: 'ok' | 'error' | 'refused' }
   | { type: 'awaiting_approval' }
   | { type: 'error'; code: string; message: string }
@@ -78,6 +86,7 @@ const EVENT_TYPES = new Set([
   'citation',
   'replace',
   'suggestions',
+  'intent',
   'tool_call',
   'awaiting_approval',
   'done',

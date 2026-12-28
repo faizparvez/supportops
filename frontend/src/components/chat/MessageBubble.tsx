@@ -1,9 +1,10 @@
-import type { HumanOffer } from '@/api/chat'
+import type { HumanOffer, Step } from '@/api/chat'
 import { Button } from '@/components/ui/button'
 
 import { renderBold } from '@/lib/bold'
 
 import { type Citation, CitationChip } from './CitationChip'
+import { TurnSteps } from './TurnSteps'
 
 /** One question and its answer, as the page keeps it while and after it streams. */
 export interface Turn {
@@ -17,6 +18,10 @@ export interface Turn {
   abstained: boolean
   contactShown: boolean
   errorMessage: string | null
+  /** How the message was routed (null before it is known, or after a reload). */
+  intent: string | null
+  /** The tools that ran for this turn, in order. */
+  steps: Step[]
 }
 
 // gpt-oss-120b's trained citation style, 【1】 or 【1†L3-L5】. The server saves it as [1]
@@ -32,6 +37,8 @@ interface Props {
   turn: Turn
   onTalkToPerson: () => void
   onRetry: () => void
+  /** This is the last turn and the conversation waits for an admin's decision. */
+  awaitingApproval?: boolean
 }
 
 /**
@@ -39,7 +46,7 @@ interface Props {
  * can't inject markup (R48). Chips appear only after `done`, once the citation check has passed;
  * until then the answer might still be replaced (R47).
  */
-export function MessageBubble({ turn, onTalkToPerson, onRetry }: Props) {
+export function MessageBubble({ turn, onTalkToPerson, onRetry, awaitingApproval = false }: Props) {
   return (
     <article className="flex flex-col gap-2" aria-label={turn.question ? `Question: ${turn.question}` : 'Assistant message'}>
       {turn.question && (
@@ -48,12 +55,8 @@ export function MessageBubble({ turn, onTalkToPerson, onRetry }: Props) {
         </p>
       )}
       <div className="flex max-w-[92%] flex-col gap-2 self-start rounded-2xl rounded-bl-sm border border-deep/15 bg-white px-3.5 py-2.5 text-sm leading-relaxed break-words shadow-sm">
+        <TurnSteps turn={turn} awaitingApproval={awaitingApproval} />
         {turn.text && <p className="whitespace-pre-wrap">{renderBold(displayMarkers(turn.text))}</p>}
-        {turn.status === 'streaming' && (
-          <p role="status" className="text-xs text-muted-foreground">
-            Checking sources...
-          </p>
-        )}
         {turn.status === 'done' && turn.citations.length > 0 && (
           <div className="relative flex flex-wrap gap-1.5" aria-label="Sources">
             {turn.citations.map((citation) => (

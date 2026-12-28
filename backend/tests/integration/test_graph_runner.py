@@ -33,7 +33,7 @@ from support.graph import (
 )
 from support.llms import ScriptedChatModel, llm_call_rows
 from support.tenants import TwoTenants
-from supportops.chat.events import DoneEvent
+from supportops.chat.events import DoneEvent, IntentEvent
 from supportops.chat.handler import answer_turn
 from supportops.db.engine import build_engine
 from supportops.graph.runner import GraphRunner, TurnInput, open_graph_runner
@@ -52,9 +52,14 @@ def comparable_llm_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def comparable_events(events: list[Any]) -> list[Any]:
-    """Events with each message id blanked: the two runs save different rows."""
+    """Events with each message id blanked: the two runs save different rows.
+
+    `intent` is dropped: only the graph classifies, so `answer_turn` never sends it.
+    """
     return [
-        dataclasses.replace(e, message_id=None) if isinstance(e, DoneEvent) else e for e in events
+        dataclasses.replace(e, message_id=None) if isinstance(e, DoneEvent) else e
+        for e in events
+        if not isinstance(e, IntentEvent)
     ]
 
 
