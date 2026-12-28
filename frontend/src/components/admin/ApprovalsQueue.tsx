@@ -53,7 +53,7 @@ export function ApprovalsQueue() {
   if (approvals.isPending) return <p className="text-sm text-muted-foreground">Loading…</p>
   if (approvals.data.length === 0) {
     return (
-      <p className="flex items-center gap-2 rounded-xl border border-dashed bg-card p-4 text-sm text-muted-foreground">
+      <p className="flex items-center gap-2 rounded-xl border border-dashed border-deep/25 bg-white p-4 text-sm text-muted-foreground">
         <CircleCheck aria-hidden="true" className="size-4 text-success" />
         No refunds are waiting for review.
       </p>
@@ -94,7 +94,7 @@ function ApprovalRow({ approval }: { approval: Approval }) {
   return (
     <article
       aria-label={`Refund for order ${approval.order_number}`}
-      className="flex flex-col gap-3 rounded-xl border bg-card p-4 text-sm shadow-xs"
+      className="flex flex-col gap-3 rounded-xl border border-deep/15 bg-white p-4 text-sm shadow-sm"
     >
       <header className="flex items-baseline justify-between gap-4">
         <h3 className="font-semibold">Order {approval.order_number}</h3>

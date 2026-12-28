@@ -2,12 +2,22 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/geist";
+@import "@fontsource-variable/bricolage-grotesque";
 
 @custom-variant dark (&:is(.dark *));
+/* Wide and tall enough for the stacking cards; phones and short screens stack normally. */
+@custom-variant tall (@media (min-width: 768px) and (min-height: 700px));
 
 @theme inline {
     --font-heading: var(--font-sans);
     --font-sans: 'Geist Variable', sans-serif;
+    --font-display: 'Bricolage Grotesque Variable', 'Geist Variable', sans-serif;
+    --color-deep: var(--deep);
+    --color-deep-foreground: var(--deep-foreground);
+    --color-deep-muted: var(--deep-muted);
+    --color-deep-accent: var(--deep-accent);
+    --color-deep-amber: var(--deep-amber);
+    --color-mint: var(--mint);
     --color-success: var(--success);
     --color-success-foreground: var(--success-foreground);
     --color-success-soft: var(--success-soft);
@@ -98,6 +108,13 @@
     --chart-4: oklch(0.371 0 0);
     --chart-5: oklch(0.269 0 0);
     --radius: 0.625rem;
+    /* Marketing surfaces (docs/design/design-system.md, "Product pages"). */
+    --deep: #0b2e2b;
+    --deep-foreground: #f0fdfa;
+    --deep-muted: #a9cdc7;
+    --deep-accent: #5eead4;
+    --deep-amber: #fcd34d;
+    --mint: #e6f4f0;
     --sidebar: #ffffff;
     --sidebar-foreground: #0f172a;
     --sidebar-primary: #0f766e;
@@ -152,4 +169,24 @@
   html {
     @apply font-sans;
     }
+}
+/* Hero entrance: fade in and rise 12px, once on load, staggered by --i (80ms each). */
+@keyframes hero-rise {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.hero-rise {
+  animation: hero-rise 600ms ease-out both;
+  animation-delay: calc(var(--i, 0) * 80ms);
+}
+@media (prefers-reduced-motion: reduce) {
+  .hero-rise {
+    animation: none;
+  }
 }

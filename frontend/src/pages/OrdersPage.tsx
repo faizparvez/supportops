@@ -77,7 +77,7 @@ function OrderCard({ order }: { order: Order }) {
   return (
     <article
       aria-label={`Order ${order.order_number}`}
-      className="flex flex-col gap-3 rounded-xl border bg-card p-4 text-sm shadow-xs"
+      className="flex flex-col gap-3 rounded-xl border border-deep/15 bg-white p-4 text-sm shadow-sm"
     >
       <div className="flex items-center justify-between gap-4">
         <h2 className="font-semibold">{order.order_number}</h2>

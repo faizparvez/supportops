@@ -90,6 +90,7 @@ describe('LoginPage admin sign-in', () => {
   }
 
   function fillIn(tenant: string, email: string, password: string) {
+    fireEvent.click(screen.getByRole('button', { name: 'Staff sign-in' }))
     const form = screen.getByRole('form', { name: 'Admin sign-in' })
     fireEvent.change(within(form).getByLabelText('Company'), { target: { value: tenant } })
     fireEvent.change(within(form).getByLabelText('Email'), { target: { value: email } })
