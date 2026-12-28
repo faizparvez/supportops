@@ -377,7 +377,7 @@ async def test_a_failure_after_the_first_token_ends_with_one_fixed_error(
 
     assert response.status_code == 200
     events = parse_sse(response.text)
-    assert names(events) == ["token", "token", "error"]
+    assert names(events) == ["intent", "token", "token", "error"]
     assert events[-1][1] == PROVIDER_ERROR
     assert "scripted failure" not in response.text, "exception text must never reach the client"
     assert later.calls == 0
@@ -409,7 +409,7 @@ async def test_every_model_failing_before_a_token_ends_with_one_provider_error(
         response = await send(client, conversation)
 
     assert response.status_code == 200
-    assert parse_sse(response.text) == [("error", PROVIDER_ERROR)]
+    assert [e for e in parse_sse(response.text) if e[0] != "intent"] == [("error", PROVIDER_ERROR)]
     assert "provider-secret" not in response.text
     assert [model.calls for model in models] == [1, 1]
     saved = messages_of(owner_conn, world.a.id, conversation)

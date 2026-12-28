@@ -459,7 +459,7 @@ async def test_an_answer_streams_tokens_then_citations_suggestions_and_done(
     events = await chat_turn(app_database_url, world, [ScriptedChatModel(pieces=ANSWER_PIECES)])
 
     order = names(events)
-    assert order == ["token", "token", "token", "citation", "suggestions", "done"]
+    assert order == ["intent", "token", "token", "token", "citation", "suggestions", "done"]
     assert "".join(data["text"] for name, data in events if name == "token") == "".join(
         ANSWER_PIECES
     )
@@ -486,7 +486,7 @@ async def test_an_abstained_turn_offers_the_tenants_contact(
         app_database_url, world, [model], settings={"abstain_min_rerank_score": 100.0}
     )
 
-    assert names(events) == ["token", "suggestions", "done"]
+    assert names(events) == ["intent", "token", "suggestions", "done"]
     assert events[0][1] == {"text": abstain_message(TENANT_A_NAME)}
     suggestions = events[1][1]
     assert len(suggestions["items"]) <= 3
@@ -506,7 +506,7 @@ async def test_an_unknown_label_is_replaced_once(
     model = ScriptedChatModel(pieces=["Returns take ", "30 days [7]."])
     events = await chat_turn(app_database_url, world, [model])
 
-    assert names(events) == ["token", "token", "replace", "suggestions", "done"]
+    assert names(events) == ["intent", "token", "token", "replace", "suggestions", "done"]
     assert events[2][1] == {"text": abstain_message(TENANT_A_NAME), "reason": "citation_check"}
     assert events[3][1]["human_offer"] is not None
     assert events[4][1]["abstained"] is True
@@ -536,7 +536,7 @@ async def test_a_budget_refusal_mid_turn_ends_with_one_error(
 
     events = await chat_turn(app_database_url, world, [model], pools=pools, embedder=embedder)
 
-    assert names(events) == ["error"]
+    assert names(events) == ["intent", "error"]  # routed, then the budget ran out
     assert events[0][1]["code"] == "budget_exhausted"
     assert model.calls == 0
 
