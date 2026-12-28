@@ -17,6 +17,8 @@ function turn(fields: Partial<Turn> & Pick<Turn, 'question' | 'text'>): Turn {
     abstained: false,
     contactShown: false,
     errorMessage: null,
+    intent: null,
+    steps: [],
     ...fields,
   }
 }

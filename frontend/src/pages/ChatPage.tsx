@@ -48,8 +48,10 @@ function applyEvent(turn: Turn, event: ChatEvent): Turn {
       return { ...turn, text: event.text }
     case 'suggestions':
       return { ...turn, suggestions: event.items, humanOffer: event.human_offer }
+    case 'intent':
+      return { ...turn, intent: event.intent }
     case 'tool_call':
-      return turn // tool progress isn't shown; the answer text says what happened
+      return { ...turn, steps: [...turn.steps, { name: event.name, status: event.status }] }
     case 'awaiting_approval':
       // The turn ends here; the page switches to its "awaiting review" state (R34).
       return { ...turn, status: 'done' }
@@ -87,13 +89,16 @@ function blankTurn(id: number, question: string): Turn {
     abstained: false,
     contactShown: false,
     errorMessage: null,
+    intent: null,
+    steps: [],
   }
 }
 
 /**
  * Saved rows as turns: each user message with the assistant message after it. An assistant
  * message with no question before it (a refund outcome) becomes a turn with an empty question.
- * Chips and suggestions are not saved, so a reloaded turn shows only the text and citations.
+ * Chips and suggestions are not saved, so a reloaded turn shows only the text, citations and
+ * the tool steps (the intent is not saved per message, so its row is gone after a reload).
  */
 function turnsFromMessages(messages: SavedMessage[], nextId: () => number): Turn[] {
   const turns: Turn[] = []
@@ -107,6 +112,7 @@ function turnsFromMessages(messages: SavedMessage[], nextId: () => number): Turn
         ...blankTurn(nextId(), pending ?? ''),
         text: message.content,
         citations: message.citations as unknown as Citation[],
+        steps: message.steps ?? [],
       })
       pending = null
     }
@@ -283,6 +289,7 @@ function Chat({ canReviewAsAdmin }: { canReviewAsAdmin: boolean }) {
         <MessageBubble
           key={turn.id}
           turn={turn}
+          awaitingApproval={awaiting && turn.id === last?.id}
           onTalkToPerson={() => update(turn.id, (t) => ({ ...t, contactShown: true }))}
           onRetry={() => void send(turn.question, turn.id)}
         />

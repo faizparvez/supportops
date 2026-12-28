@@ -39,7 +39,14 @@ from support.llms import (
 )
 from support.sse import names as _names  # noqa: F401  (kept for parity with the API tests)
 from support.tenants import SeededUser, TwoTenants, set_tenant
-from supportops.chat.events import ChatEvent, DoneEvent, ErrorEvent, ToolCallEvent
+from supportops.chat.events import (
+    ChatEvent,
+    DoneEvent,
+    ErrorEvent,
+    IntentEvent,
+    TokenEvent,
+    ToolCallEvent,
+)
 from supportops.chat.ownership import OwnedConversation
 from supportops.chat.services import ChatServices
 from supportops.config import Settings
@@ -198,6 +205,18 @@ async def test_a_question_goes_to_rag_answer(make_chat: MakeChat) -> None:
     assert done_id(events) == last_reply(chat)["id"]
     assert chat.conversation_row() == ("active", "question")
     assert chat.tickets() == [] and chat.tool_rows() == []
+
+
+# The customer sees the routing: one `intent` event, sent before anything the answer streams
+async def test_the_intent_event_comes_first_and_names_the_routing(make_chat: MakeChat) -> None:
+    chat = await make_chat(intent_steps("question"))
+
+    events = await chat.say(QUESTION)
+
+    assert [e for e in events if isinstance(e, IntentEvent)] == [IntentEvent(intent="question")]
+    assert isinstance(events[0], IntentEvent)
+    first_token = next(i for i, e in enumerate(events) if isinstance(e, TokenEvent))
+    assert first_token > 0
 
 
 # AC5, AC6
@@ -399,6 +418,7 @@ async def test_a_classifier_that_cannot_run_ends_the_turn_with_unavailable(
     errors = [e for e in events if isinstance(e, ErrorEvent)]
     assert [e.code for e in errors] == ["unavailable"]
     assert not any(isinstance(e, DoneEvent) for e in events)
+    assert not any(isinstance(e, IntentEvent) for e in events)  # a failed routing shows no step
     assert "answer" not in chat.roles()  # never falls through to rag_answer
     assert chat.tickets() == [] and chat.tool_rows() == []
     assert chat.conversation_row()[0] == "active"

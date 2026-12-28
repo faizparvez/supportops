@@ -31,6 +31,7 @@ from supportops.chat.ownership import (
     load_owned_conversation,
 )
 from supportops.chat.services import ChatServices, build_chat_services
+from supportops.chat.steps import Step, steps_by_message
 from supportops.clock import Clock, get_clock
 from supportops.config import Settings
 from supportops.db.repositories.conversations import (
@@ -40,6 +41,7 @@ from supportops.db.repositories.conversations import (
 )
 from supportops.db.repositories.messages import list_messages
 from supportops.db.repositories.tenants import get_tenant
+from supportops.db.repositories.tool_calls import list_for_conversation as list_tool_calls
 from supportops.db.session import tenant_session
 from supportops.demo.client_ip import hashed_client_ip
 from supportops.graph.runner import GraphRunner
@@ -150,6 +152,7 @@ class MessageOut(BaseModel):
     content: str
     citations: list[dict[str, Any]]
     created_at: datetime
+    steps: list[Step]
 
 
 class ConversationDetail(BaseModel):
@@ -213,7 +216,10 @@ async def get_my_conversation(
         except ConversationNotFound:
             raise HTTPException(status_code=404, detail="Not found") from None
         messages = await list_messages(session, principal.tenant_id, conversation.id)
+        # Read after the ownership check, in the same tenant session as the messages.
+        calls = await list_tool_calls(session, principal.tenant_id, conversation.id)
         tenant = await get_tenant(session, principal.tenant_id)
+    steps = steps_by_message(messages, calls)
     return ConversationDetail(
         id=conversation.id,
         status=conversation.status,
@@ -225,6 +231,7 @@ async def get_my_conversation(
                 content=m.content,
                 citations=list(m.citations),
                 created_at=m.created_at,
+                steps=steps.get(m.id, []),
             )
             for m in messages
         ],

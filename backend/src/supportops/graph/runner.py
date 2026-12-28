@@ -20,6 +20,7 @@ from supportops.chat.events import (
     ChatEvent,
     DoneEvent,
     ErrorEvent,
+    IntentEvent,
 )
 from supportops.chat.ownership import OwnedConversation
 from supportops.config import Settings
@@ -140,6 +141,10 @@ class GraphRunner:
                     elif mode == "updates":
                         # The graph paused at the approval gate: the turn ends, the run stays.
                         interrupted = interrupted or "__interrupt__" in chunk
+                        classified = chunk.get("classify_intent")
+                        if isinstance(classified, dict) and classified.get("intent"):
+                            # A failed classification returns no intent, so none is sent.
+                            yield IntentEvent(intent=classified["intent"])
                         for update in chunk.values():
                             if isinstance(update, dict) and update.get("reply"):
                                 reply = update["reply"]

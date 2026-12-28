@@ -8,6 +8,7 @@ conversations, and polling must never use up the allowance for sending messages.
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -27,6 +28,9 @@ from supportops.config import Settings
 pytestmark = pytest.mark.integration
 
 NOT_FOUND = {"detail": "Not found"}
+
+# One fixed clock for the step tests: rows inserted by separate transactions must not drift.
+TIMELINE_START = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
 
 
 @pytest.fixture
@@ -161,7 +165,7 @@ async def test_an_owner_reads_the_saved_messages_and_status_after_a_restart(
         ("user", "Where is my order?"),
         ("assistant", "It shipped yesterday."),
     ]
-    assert set(body["messages"][0]) == {"id", "role", "content", "citations", "created_at"}
+    assert set(body["messages"][0]) == {"id", "role", "content", "citations", "created_at", "steps"}
 
 
 # AC3: not mine, not my tenant's and not there look the same, and nothing else moves
@@ -181,6 +185,136 @@ async def test_another_customers_tenants_and_missing_conversations_are_the_same_
     assert [(r.status_code, r.json()) for r in answers] == [(404, NOT_FOUND)] * 3
     assert own.status_code == 200
     assert [thread_rows(owner_conn, c) for c in (mine, theirs, other_tenant)] == before
+
+
+def add_tool_call(
+    conn: psycopg.Connection,
+    tenant_id: UUID,
+    conversation_id: UUID,
+    tool_name: str,
+    status: str,
+    *,
+    seconds_ago: float,
+) -> None:
+    """A tool_calls row with secrets in the fields the customer must never see."""
+    with conn.transaction():
+        set_tenant(conn, tenant_id)
+        conn.execute(
+            "INSERT INTO tool_calls (id, tenant_id, conversation_id, tool_name, args,"
+            " result_summary, status, latency_ms, created_at)"
+            " VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s, 4242, %s)",
+            (
+                uuid4(),
+                tenant_id,
+                conversation_id,
+                tool_name,
+                json.dumps({"order_number": "VO-ARGS-SECRET"}),
+                "RESULT-SUMMARY-SECRET",
+                status,
+                TIMELINE_START + timedelta(seconds=-seconds_ago),
+            ),
+        )
+
+
+def add_message_at(
+    conn: psycopg.Connection,
+    tenant_id: UUID,
+    conversation_id: UUID,
+    role: str,
+    content: str,
+    *,
+    seconds_ago: float,
+) -> None:
+    with conn.transaction():
+        set_tenant(conn, tenant_id)
+        conn.execute(
+            "INSERT INTO messages (id, tenant_id, conversation_id, role, content, created_at)"
+            " VALUES (%s, %s, %s, %s, %s, %s)",
+            (
+                uuid4(),
+                tenant_id,
+                conversation_id,
+                role,
+                content,
+                TIMELINE_START + timedelta(seconds=-seconds_ago),
+            ),
+        )
+
+
+# Steps: each tool call goes to the first assistant message at or after it
+async def test_each_tool_call_is_a_step_of_the_assistant_message_that_followed_it(
+    app_database_url: SecretStr, owner_conn: psycopg.Connection, world: TwoTenants
+) -> None:
+    conversation = add_conversation(owner_conn, world.a.id, world.a1)
+    tenant = world.a.id
+    timeline: list[tuple[str, str, float]] = [
+        ("user", "Where is VO-10001?", 100),
+        ("assistant", "It shipped.", 98),
+        ("user", "Refund it please", 90),
+        ("assistant", "Waiting for review.", 88),
+        ("assistant", "Approved and done.", 49),
+    ]
+    for role, content, ago in timeline:
+        add_message_at(owner_conn, tenant, conversation, role, content, seconds_ago=ago)
+    calls = [
+        ("lookup_order", "ok", 99),
+        ("lookup_order", "ok", 98.5),
+        ("request_refund", "refused", 89),
+        ("execute_mock_refund", "ok", 50),
+        ("create_ticket", "ok", 10),  # after every message: belongs to none
+    ]
+    for name, status, ago in calls:
+        add_tool_call(owner_conn, tenant, conversation, name, status, seconds_ago=ago)
+    settings = history_settings(app_database_url)
+
+    async with history_app(settings) as app, as_user(app, settings, tenant, world.a1.id) as c:
+        response = await c.get(f"/conversations/{conversation}")
+
+    assert response.status_code == 200
+    messages = response.json()["messages"]
+    assert [m["steps"] for m in messages] == [
+        [],  # a user message never has steps
+        [
+            {"name": "lookup_order", "status": "ok"},
+            {"name": "lookup_order", "status": "ok"},
+        ],
+        [],
+        [{"name": "request_refund", "status": "refused"}],
+        [{"name": "execute_mock_refund", "status": "ok"}],
+    ]
+    assert all(set(step) == {"name", "status"} for m in messages for step in m["steps"])
+
+
+# Steps: nothing but the name and the outcome leaves the server
+async def test_the_response_never_carries_a_tool_calls_args_summary_or_latency(
+    app_database_url: SecretStr, owner_conn: psycopg.Connection, world: TwoTenants
+) -> None:
+    conversation = add_conversation(owner_conn, world.a.id, world.a1)
+    add_message_at(owner_conn, world.a.id, conversation, "user", "Hi", seconds_ago=30)
+    add_tool_call(owner_conn, world.a.id, conversation, "lookup_order", "ok", seconds_ago=29)
+    add_message_at(owner_conn, world.a.id, conversation, "assistant", "Hello", seconds_ago=28)
+    settings = history_settings(app_database_url)
+
+    async with history_app(settings) as app, as_user(app, settings, world.a.id, world.a1.id) as c:
+        response = await c.get(f"/conversations/{conversation}")
+
+    for secret in ("VO-ARGS-SECRET", "RESULT-SUMMARY-SECRET", "latency", "args"):
+        assert secret not in response.text
+
+
+# Steps: another customer's tool calls are as invisible as their messages
+async def test_another_customers_conversation_with_steps_is_still_404(
+    app_database_url: SecretStr, owner_conn: psycopg.Connection, world: TwoTenants
+) -> None:
+    theirs = add_conversation(owner_conn, world.a.id, world.a2)
+    add_message_at(owner_conn, world.a.id, theirs, "assistant", "Hi", seconds_ago=10)
+    add_tool_call(owner_conn, world.a.id, theirs, "lookup_order", "ok", seconds_ago=11)
+    settings = history_settings(app_database_url)
+
+    async with history_app(settings) as app, as_user(app, settings, world.a.id, world.a1.id) as c:
+        response = await c.get(f"/conversations/{theirs}")
+
+    assert (response.status_code, response.json()) == (404, NOT_FOUND)
 
 
 # R14: an admin, demo or not, is not a customer and may not read a customer's chat

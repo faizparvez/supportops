@@ -70,6 +70,13 @@ class DoneEvent:
 
 
 @dataclass(frozen=True)
+class IntentEvent:
+    """How the message was routed. Sent once, only when the classifier answered."""
+
+    intent: str
+
+
+@dataclass(frozen=True)
 class ToolCallEvent:
     """A tool ran. Only its name and outcome go to the client, never its arguments or result."""
 
@@ -93,6 +100,7 @@ ChatEvent = (
     | CitationEvent
     | ReplaceEvent
     | SuggestionsEvent
+    | IntentEvent
     | ToolCallEvent
     | AwaitingApprovalEvent
     | DoneEvent
@@ -104,6 +112,7 @@ _NAMES: dict[type, str] = {
     CitationEvent: "citation",
     ReplaceEvent: "replace",
     SuggestionsEvent: "suggestions",
+    IntentEvent: "intent",
     ToolCallEvent: "tool_call",
     AwaitingApprovalEvent: "awaiting_approval",
     DoneEvent: "done",

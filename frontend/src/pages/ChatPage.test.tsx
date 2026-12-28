@@ -129,7 +129,7 @@ describe('ChatPage', () => {
     // The first event arrives split in the middle of its second line.
     await sse.push('event: token\r\ndata: {"text":"Returns are "}\r\n\r\nevent: tok')
     expect(await screen.findByText('Returns are')).toBeInTheDocument()
-    expect(screen.getByRole('status')).toHaveTextContent('Checking sources...')
+    expect(screen.getByRole('status')).toHaveTextContent('Reading your message...')
     expect(input()).toBeDisabled()
 
     await sse.push('en\r\ndata: {"text":"within 30 days [1]."}\r\n\r\n')
@@ -152,9 +152,54 @@ describe('ChatPage', () => {
 
     const chip = await screen.findByRole('button', { name: /Returns and refunds/ })
     expect(chip).toHaveAccessibleDescription('Returns are accepted within 30 days of delivery.')
-    expect(screen.queryByText('Checking sources...')).not.toBeInTheDocument()
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
     expect(input()).toBeEnabled()
     expect(screen.queryByRole('button', { name: 'Talk to a person' })).not.toBeInTheDocument()
+  })
+
+  it('shows the steps as they happen, with a live row that follows the intent', async () => {
+    const sse = controlledStream()
+    stubApi({ ...signedIn, [SEND]: sse.response })
+    renderApp('/app/chat')
+
+    await ask(STARTERS[0])
+    expect(await screen.findByRole('status')).toHaveTextContent('Reading your message...')
+
+    await sse.push(event('intent', { intent: 'order' }))
+    expect(await screen.findByText('Understood: order question')).toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('Checking your orders...')
+
+    await sse.push(event('tool_call', { name: 'lookup_order', status: 'ok' }))
+    expect(await screen.findByText('Looked up the order')).toBeInTheDocument()
+
+    await sse.push(event('token', { text: 'It shipped.' }))
+    await sse.push(event('done', { message_id: 'msg-1', abstained: false, reason: null }))
+    await sse.close()
+
+    await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument())
+    // The steps stay after the answer, in the order they happened.
+    expect(screen.getAllByRole('listitem').map((row) => row.textContent)).toEqual([
+      'Understood: order question',
+      'Looked up the order',
+    ])
+  })
+
+  it('shows no step for the "other" intent', async () => {
+    stubApi({
+      ...signedIn,
+      [SEND]: () =>
+        streamOf(
+          event('intent', { intent: 'other' }),
+          event('token', { text: 'Hello!' }),
+          event('done', { message_id: 'msg-1', abstained: false, reason: null }),
+        ),
+    })
+    renderApp('/app/chat')
+
+    await ask(STARTERS[0])
+
+    expect(await screen.findByText('Hello!')).toBeInTheDocument()
+    expect(screen.queryAllByRole('listitem')).toHaveLength(0)
   })
 
   it('sends a typed question with the CSRF token', async () => {
@@ -319,12 +364,18 @@ const summary = (id: string, status: string) => ({
   updated_at: '2026-03-01T10:00:00Z',
 })
 
-const saved = (id: string, role: string, content: string) => ({
+const saved = (
+  id: string,
+  role: string,
+  content: string,
+  steps: { name: string; status: string }[] = [],
+) => ({
   id,
   role,
   content,
   citations: [],
   created_at: '2026-03-01T10:00:00Z',
+  steps,
 })
 
 const detail = (id: string, status: string, ...messages: ReturnType<typeof saved>[]) => ({
@@ -381,6 +432,90 @@ describe('ChatPage reload, reopen and review', () => {
     expect(await screen.findByText('Hello!')).toBeInTheDocument()
     expect(screen.getByText('Hi there')).toBeInTheDocument()
     expect(input()).toBeEnabled()
+  })
+
+  it('shows the saved steps after a reload, and the approval row while waiting', async () => {
+    stubApi({
+      'GET /auth/me': () => Response.json(CUSTOMER),
+      'GET /conversations': () => Response.json([summary('conv-1', 'awaiting_approval')]),
+      'GET /conversations/conv-1': () =>
+        Response.json(
+          detail(
+            'conv-1',
+            'awaiting_approval',
+            saved('m1', 'user', REFUND_ASK),
+            saved('m2', 'assistant', AWAITING_TEXT, [{ name: 'request_refund', status: 'ok' }]),
+          ),
+        ),
+    })
+    renderApp('/app/chat')
+
+    expect(await screen.findByText(AWAITING_TEXT)).toBeInTheDocument()
+    expect(screen.getAllByRole('listitem').map((row) => row.textContent)).toEqual([
+      'Checked the refund request',
+      "Waiting for our team's approval",
+    ])
+  })
+
+  it('shows the completed refund step, and no approval row, once the admin has decided', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      let polls = 0
+      stubApi({
+        ...signedIn,
+        'GET /conversations': () => Response.json([summary('conv-1', 'awaiting_approval')]),
+        'GET /conversations/conv-1': () =>
+          Response.json(
+            ++polls < 2
+              ? detail(
+                  'conv-1',
+                  'awaiting_approval',
+                  saved('m1', 'user', REFUND_ASK),
+                  saved('m2', 'assistant', AWAITING_TEXT, [{ name: 'request_refund', status: 'ok' }]),
+                )
+              : detail(
+                  'conv-1',
+                  'active',
+                  saved('m1', 'user', REFUND_ASK),
+                  saved('m2', 'assistant', AWAITING_TEXT, [{ name: 'request_refund', status: 'ok' }]),
+                  saved('m3', 'assistant', 'Your refund was approved.', [
+                    { name: 'execute_mock_refund', status: 'ok' },
+                  ]),
+                ),
+          ),
+      })
+      renderApp('/app/chat')
+      expect(await screen.findByText("Waiting for our team's approval")).toBeInTheDocument()
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(8000)
+      })
+
+      expect(await screen.findByText('Refund completed (demo)')).toBeInTheDocument()
+      expect(screen.queryByText("Waiting for our team's approval")).not.toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows a saved message that has no steps field', async () => {
+    const legacy: Record<string, unknown> = { ...saved('m2', 'assistant', 'Hello!') }
+    delete legacy.steps // saved before steps existed
+    stubApi({
+      'GET /auth/me': () => Response.json(CUSTOMER),
+      'GET /conversations': () => Response.json([summary('conv-1', 'active')]),
+      'GET /conversations/conv-1': () =>
+        Response.json({
+          id: 'conv-1',
+          status: 'active',
+          starter_questions: STARTERS,
+          messages: [saved('m1', 'user', 'Hi there'), legacy],
+        }),
+    })
+    renderApp('/app/chat')
+
+    expect(await screen.findByText('Hello!')).toBeInTheDocument()
+    expect(screen.queryAllByRole('listitem')).toHaveLength(0)
   })
 
   it('shows "awaiting review" with the input disabled for an awaiting status', async () => {
