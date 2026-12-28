@@ -1,5 +1,7 @@
 import { ArrowDown, ArrowRight } from 'lucide-react'
 
+import { useInView } from '@/hooks/useInView'
+
 const box = 'fill-card stroke-deep/35'
 const line = 'fill-none stroke-deep/50'
 
@@ -9,8 +11,17 @@ const line = 'fill-none stroke-deep/50'
  * the version screen readers read (the SVG is decoration).
  */
 export function FlowDiagram() {
+  const { ref, inView } = useInView<HTMLDivElement>(0.3)
+  // Each connector is drawn by animating its dash offset from fully hidden to fully shown.
+  // pathLength={1} makes the dash maths the same for every path, whatever its real length.
+  const draw = {
+    className: `${line} transition-[stroke-dashoffset] duration-1000 ease-out motion-reduce:transition-none`,
+    pathLength: 1,
+    strokeDasharray: 1,
+    strokeDashoffset: inView ? 0 : 1,
+  }
   return (
-    <div>
+    <div ref={ref}>
         <svg
           viewBox="0 0 960 384"
           aria-hidden="true"
@@ -19,21 +30,24 @@ export function FlowDiagram() {
         >
           <defs>
             <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
-              <path d="M0 0 L8 4 L0 8 z" className="fill-muted-foreground/70" />
+              <path
+                d="M0 0 L8 4 L0 8 z"
+                className={`fill-muted-foreground/70 transition-opacity delay-[800ms] duration-300 motion-reduce:transition-none ${inView ? 'opacity-100' : 'opacity-0'}`}
+              />
             </marker>
           </defs>
 
           {/* connectors: every lane's centre is at y = 52, 148, 244 or 340 */}
-          <path d="M150 244 H190" className={line} markerEnd="url(#arrow)" />
-          <path d="M320 244 C350 244 350 52 380 52" className={line} markerEnd="url(#arrow)" />
-          <path d="M320 244 C350 244 350 148 380 148" className={line} markerEnd="url(#arrow)" />
-          <path d="M320 244 H380" className={line} markerEnd="url(#arrow)" />
-          <path d="M320 244 C350 244 350 340 380 340" className={line} markerEnd="url(#arrow)" />
-          <path d="M550 244 H570" className={line} markerEnd="url(#arrow)" />
-          <path d="M600 52 C710 52 740 244 815 244" className={line} markerEnd="url(#arrow)" />
-          <path d="M600 148 C700 148 740 244 815 244" className={line} markerEnd="url(#arrow)" />
-          <path d="M740 244 H815" className={line} markerEnd="url(#arrow)" />
-          <path d="M600 340 C710 340 740 244 815 244" className={line} markerEnd="url(#arrow)" />
+          <path d="M150 244 H190" {...draw} markerEnd="url(#arrow)" />
+          <path d="M320 244 C350 244 350 52 380 52" {...draw} markerEnd="url(#arrow)" />
+          <path d="M320 244 C350 244 350 148 380 148" {...draw} markerEnd="url(#arrow)" />
+          <path d="M320 244 H380" {...draw} markerEnd="url(#arrow)" />
+          <path d="M320 244 C350 244 350 340 380 340" {...draw} markerEnd="url(#arrow)" />
+          <path d="M550 244 H570" {...draw} markerEnd="url(#arrow)" />
+          <path d="M600 52 C710 52 740 244 815 244" {...draw} markerEnd="url(#arrow)" />
+          <path d="M600 148 C700 148 740 244 815 244" {...draw} markerEnd="url(#arrow)" />
+          <path d="M740 244 H815" {...draw} markerEnd="url(#arrow)" />
+          <path d="M600 340 C710 340 740 244 815 244" {...draw} markerEnd="url(#arrow)" />
 
           <Node x={10} y={216} w={140} title="Message" sub="from the customer" />
           <Node x={190} y={216} w={130} title="Intent" sub="classify_intent" strong />

@@ -47,7 +47,7 @@ export function MessageBubble({ turn, onTalkToPerson, onRetry }: Props) {
           {turn.question}
         </p>
       )}
-      <div className="flex max-w-[92%] flex-col gap-2 self-start rounded-2xl rounded-bl-sm border bg-card px-3.5 py-2.5 text-sm leading-relaxed break-words shadow-xs">
+      <div className="flex max-w-[92%] flex-col gap-2 self-start rounded-2xl rounded-bl-sm border border-deep/15 bg-white px-3.5 py-2.5 text-sm leading-relaxed break-words shadow-sm">
         {turn.text && <p className="whitespace-pre-wrap">{renderBold(displayMarkers(turn.text))}</p>}
         {turn.status === 'streaming' && (
           <p role="status" className="text-xs text-muted-foreground">

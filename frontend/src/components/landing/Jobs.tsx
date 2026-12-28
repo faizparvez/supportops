@@ -4,6 +4,8 @@ import { MessageBubble, type Turn } from '@/components/chat/MessageBubble'
 import { Button } from '@/components/ui/button'
 import { StatusBadge } from '@/components/ui/status-badge'
 
+import { Reveal } from './Reveal'
+
 /** A finished turn with the fields a snippet does not need left empty. */
 function turn(fields: Partial<Turn> & Pick<Turn, 'question' | 'text'>): Turn {
   return {
@@ -30,7 +32,8 @@ function JobTitle({ id, children }: { id: string; children: React.ReactNode }) {
 }
 
 /** Every card in the grid: the same radius, padding and order (title, one line, picture). */
-const card = 'flex flex-col gap-3 rounded-2xl border border-deep/25 bg-card p-6 shadow-md shadow-deep/5 sm:p-8'
+const card =
+  'flex h-full flex-col gap-3 rounded-2xl border border-deep/25 bg-card p-6 shadow-md shadow-deep/5 transition-[transform,box-shadow] duration-200 hover:-translate-y-0.5 hover:shadow-lg hover:shadow-deep/10 motion-reduce:transition-none sm:p-8'
 const blurb = 'text-muted-foreground'
 
 const RULES = [
@@ -49,12 +52,13 @@ export function Jobs() {
   return (
     <section id="jobs" aria-labelledby="jobs-title" className="scroll-mt-16 bg-muted">
       <div className="mx-auto max-w-6xl px-4 py-20 sm:px-6 md:py-28">
-        <h2 id="jobs-title" className="max-w-3xl font-display text-4xl leading-[1.08] font-semibold tracking-tight text-balance text-deep md:text-5xl">
+        <Reveal><h2 id="jobs-title" className="max-w-3xl font-display text-4xl leading-[1.08] font-semibold tracking-tight text-balance text-deep md:text-5xl">
           What your AI agent does
-        </h2>
+        </h2></Reveal>
 
         <div className="mt-12 grid gap-8 lg:grid-cols-5">
-          <article aria-labelledby="job-answer" className={`${card} lg:col-span-3`}>
+          <Reveal className="lg:col-span-3">
+          <article aria-labelledby="job-answer" className={card}>
             <JobTitle id="job-answer">Answers from your own documents</JobTitle>
             <p className={blurb}>Customers see the answer and where it came from.</p>
             <div className="mt-2 flex-1 rounded-xl border bg-background p-4">
@@ -78,8 +82,10 @@ export function Jobs() {
               />
             </div>
           </article>
+          </Reveal>
 
-          <article aria-labelledby="job-order" className={`${card} lg:col-span-2`}>
+          <Reveal delay={80} className="lg:col-span-2">
+          <article aria-labelledby="job-order" className={card}>
             <JobTitle id="job-order">Knows the customer's order</JobTitle>
             <p className={blurb}>Status and items, only for the signed-in customer.</p>
             <div className="mt-2 flex-1 rounded-xl border bg-background p-4">
@@ -96,8 +102,10 @@ export function Jobs() {
               </dl>
             </div>
           </article>
+          </Reveal>
 
-          <article aria-labelledby="job-refund" className={`${card} lg:col-span-5`}>
+          <Reveal delay={160} className="lg:col-span-5">
+          <article aria-labelledby="job-refund" className={card}>
             <JobTitle id="job-refund">Prepares refunds. You decide.</JobTitle>
             <p className={blurb}>
               The agent checks five rules, then waits. Nothing is refunded until you approve it.
@@ -180,10 +188,12 @@ export function Jobs() {
               </div>
             </div>
           </article>
+          </Reveal>
 
+          <Reveal delay={240} className="lg:col-span-5">
           <article
             aria-labelledby="job-human"
-            className={`${card} lg:col-span-5 lg:grid lg:grid-cols-2 lg:items-center lg:gap-x-12`}
+            className={`${card} lg:grid lg:grid-cols-2 lg:items-center lg:gap-x-12`}
           >
             <div className="flex flex-col gap-3">
               <JobTitle id="job-human">Passes hard cases to your team</JobTitle>
@@ -202,6 +212,7 @@ export function Jobs() {
               />
             </div>
           </article>
+          </Reveal>
         </div>
       </div>
     </section>

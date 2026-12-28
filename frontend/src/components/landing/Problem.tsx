@@ -1,5 +1,9 @@
 import { Check, Clock, FileText, PenLine, Search, Ticket, X, type LucideIcon } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
+
+import { motionIsOff, useInView } from '@/hooks/useInView'
+
+import { Reveal } from './Reveal'
 
 const QUESTION = 'The sneakers are too small. Can I get a refund?'
 
@@ -19,45 +23,19 @@ const WITH_SUPPORTOPS: { title: string; line: string; waiting?: boolean }[] = [
 
 const STEP_MS = 500
 
-/** True when the steps should simply all be shown: reduced motion, or no way to detect scrolling. */
-function showAtOnce() {
-  return (
-    typeof IntersectionObserver === 'undefined' ||
-    (typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches)
-  )
-}
-
 /**
- * Reveals the right-hand steps one by one, once, when the panel scrolls into view. Only opacity
- * changes, so nothing moves. Returns how many steps are lit and the ref for the panel.
+ * Lights the right-hand steps one by one, 500ms apart, once the panel has scrolled into view.
+ * Only opacity changes, so nothing moves. With motion off every step starts lit.
  */
 function useStepReveal(total: number) {
-  const ref = useRef<HTMLDivElement>(null)
-  const [lit, setLit] = useState(() => (showAtOnce() ? total : 0))
+  const { ref, inView } = useInView<HTMLDivElement>(0.35)
+  const [lit, setLit] = useState(() => (motionIsOff() ? total : 0))
 
   useEffect(() => {
-    const el = ref.current
-    if (!el || showAtOnce()) return
-    let timer: ReturnType<typeof setInterval> | undefined
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (!entries.some((e) => e.isIntersecting)) return
-        observer.disconnect()
-        let n = 0
-        timer = setInterval(() => {
-          n += 1
-          setLit(n)
-          if (n >= total) clearInterval(timer)
-        }, STEP_MS)
-      },
-      { threshold: 0.35 },
-    )
-    observer.observe(el)
-    return () => {
-      observer.disconnect()
-      clearInterval(timer)
-    }
-  }, [total])
+    if (!inView || lit >= total) return
+    const timer = setTimeout(() => setLit(lit + 1), lit === 0 ? 0 : STEP_MS)
+    return () => clearTimeout(timer)
+  }, [inView, lit, total])
 
   return { ref, lit }
 }
@@ -72,7 +50,7 @@ export function Problem() {
   return (
     <section id="problem" aria-labelledby="problem-title" className="scroll-mt-16 bg-mint">
       <div className="mx-auto max-w-6xl px-4 py-20 sm:px-6 md:py-28">
-        <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between md:gap-12">
+        <Reveal className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between md:gap-12">
           <h2
             id="problem-title"
             className="max-w-3xl font-display text-4xl leading-[1.08] font-semibold tracking-tight text-balance text-deep md:text-5xl"
@@ -82,7 +60,7 @@ export function Problem() {
           <p className="max-w-sm text-lg text-muted-foreground md:pb-1">
             One simple request can take four tools. Here is the same refund, by hand and with SupportOps.
           </p>
-        </div>
+        </Reveal>
 
         <div
           ref={ref}
@@ -146,10 +124,10 @@ export function Problem() {
           </div>
         </div>
 
-        <p className="mx-auto mt-14 max-w-3xl text-center font-display text-2xl leading-tight font-semibold text-balance text-deep md:text-3xl">
+        <Reveal as="p" className="mx-auto mt-14 max-w-3xl text-center font-display text-2xl leading-tight font-semibold text-balance text-deep md:text-3xl">
           SupportOps takes the repeat questions and the routine steps.{' '}
           <span className="text-primary">Your team keeps the decisions.</span>
-        </p>
+        </Reveal>
       </div>
     </section>
   )

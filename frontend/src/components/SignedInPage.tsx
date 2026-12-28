@@ -36,26 +36,35 @@ export function SignedInPage({ role, title, children }: Props) {
   }
 
   return (
-    <main className="mx-auto flex min-h-screen max-w-3xl flex-col gap-5 px-4 py-5 sm:px-6">
-      <header className="flex items-center justify-between gap-3 rounded-xl border bg-card px-4 py-3 shadow-xs">
-        <div className="flex min-w-0 items-center gap-3">
-          <Mark className="size-9 shrink-0" />
-          <div className="min-w-0">
-            <p className="truncate text-xs font-medium text-muted-foreground">
-              {me.data?.tenant_name ?? 'SupportOps'}
-            </p>
-            <h1 className="truncate font-display text-xl font-semibold leading-tight tracking-tight">{title}</h1>
+    <div className="flex min-h-screen flex-col bg-mint">
+      <header className="bg-deep text-deep-foreground">
+        <div className="mx-auto flex max-w-3xl items-center justify-between gap-3 px-4 py-5 sm:px-6">
+          <div className="flex min-w-0 items-center gap-3">
+            <Mark onDark className="size-9 shrink-0" />
+            <div className="min-w-0">
+              <p className="truncate text-xs font-medium text-deep-muted">
+                {me.data?.tenant_name ?? 'SupportOps'}
+              </p>
+              <h1 className="truncate font-display text-xl leading-tight font-semibold tracking-tight text-white">{title}</h1>
+            </div>
           </div>
+          <Button
+            variant="outline"
+            className="border-deep-muted/50 bg-transparent text-deep-foreground hover:bg-white/10 hover:text-deep-foreground"
+            disabled={signOut.isPending}
+            onClick={() => signOut.mutate()}
+          >
+            Sign out
+          </Button>
         </div>
-        <Button variant="outline" disabled={signOut.isPending} onClick={() => signOut.mutate()}>
-          Sign out
-        </Button>
       </header>
+      <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-5 px-4 py-5 sm:px-6">
       {signOut.isError && <ErrorNotice error={signOut.error} />}
       {me.isPending && <p className="text-sm text-muted-foreground">Loading…</p>}
       {me.isError && <ErrorNotice error={me.error} />}
       {me.data && children(me.data)}
-    </main>
+      </main>
+    </div>
   )
 }
 

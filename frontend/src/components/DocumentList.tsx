@@ -49,7 +49,7 @@ function DocumentRow({ document }: { document: DocumentSummary }) {
   return (
     <article
       aria-label={`Document ${document.title}`}
-      className="flex flex-col gap-1 rounded-lg border p-3 text-sm"
+      className="flex flex-col gap-1 rounded-lg border border-deep/15 bg-white p-3 text-sm shadow-sm"
     >
       <div className="flex items-center justify-between gap-4">
         <h3 className="font-medium break-all">{document.title}</h3>

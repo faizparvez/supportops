@@ -2,6 +2,8 @@ import { Check, FileText, UserRound } from 'lucide-react'
 
 import { StatusBadge } from '@/components/ui/status-badge'
 
+import { Reveal } from './Reveal'
+
 const DOCS = ['returns-and-refunds.md', 'shipping.md', 'faq.md']
 
 /** Three connected steps for a business owner, drawn as one line down (phones) or across (desktop). */
@@ -9,12 +11,12 @@ export function Workflow() {
   return (
     <section id="how" aria-labelledby="how-title" className="scroll-mt-16 bg-mint">
       <div className="mx-auto max-w-6xl px-4 py-20 sm:px-6 md:py-28">
-        <h2 id="how-title" className="max-w-3xl font-display text-4xl leading-[1.08] font-semibold tracking-tight text-balance text-deep md:text-5xl">
+        <Reveal><h2 id="how-title" className="max-w-3xl font-display text-4xl leading-[1.08] font-semibold tracking-tight text-balance text-deep md:text-5xl">
           How your business uses it
-        </h2>
+        </h2></Reveal>
 
         <ol className="mt-14 grid gap-12 md:grid-cols-3 md:gap-0">
-          <li className="relative md:pr-10">
+          <Reveal as="li" className="relative md:pr-10">
             <Step n="1" title="Add your policies and FAQs">
               Upload PDF or Markdown files. The agent reads them and answers from them.
             </Step>
@@ -31,9 +33,9 @@ export function Workflow() {
                 </li>
               ))}
             </ul>
-          </li>
+          </Reveal>
 
-          <li className="relative md:border-l md:border-deep/20 md:px-10">
+          <Reveal as="li" delay={80} className="relative md:border-l md:border-deep/20 md:px-10">
             <Step n="2" title="Customers chat">
               They ask questions, check orders and request refunds.
             </Step>
@@ -43,9 +45,9 @@ export function Workflow() {
             <p className="mt-2 w-fit max-w-full rounded-2xl rounded-bl-sm border bg-white px-3.5 py-2 text-sm">
               It has shipped and is on its way to you.
             </p>
-          </li>
+          </Reveal>
 
-          <li className="relative md:border-l md:border-deep/20 md:pl-10">
+          <Reveal as="li" delay={160} className="relative md:border-l md:border-deep/20 md:pl-10">
             <Step n="3" title="You approve what matters">
               Refunds wait for you. Hard cases reach your team as a ticket.
             </Step>
@@ -55,7 +57,7 @@ export function Workflow() {
               </StatusBadge>
               <p>Refund of $119.00 for order VO-10023</p>
             </div>
-          </li>
+          </Reveal>
         </ol>
 
         <p className="mt-12 max-w-xl border-l-4 border-primary pl-4 text-deep">

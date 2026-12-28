@@ -1,9 +1,13 @@
 import { ArrowRight } from 'lucide-react'
+import type { CSSProperties } from 'react'
 import { Link } from 'react-router'
 
 import { Button } from '@/components/ui/button'
 
 import { InboxReplay } from './InboxReplay'
+
+/** Position in the entrance sequence; the CSS multiplies it by 80ms. */
+const rise = (i: number) => ({ '--i': i }) as CSSProperties
 
 /** The first screen, on deep teal: what it is, two ways forward, and the inbox as the product. */
 export function Hero() {
@@ -16,23 +20,24 @@ export function Hero() {
         <div>
           <h1
             id="hero-title"
-            className="font-display text-5xl leading-[1.04] font-semibold tracking-tight text-balance md:text-6xl"
+            style={rise(0)}
+            className="hero-rise font-display text-5xl leading-[1.04] font-semibold tracking-tight text-balance md:text-6xl"
           >
             An AI agent that handles your customer support.
           </h1>
-          <p className="mt-6 max-w-lg text-lg leading-relaxed text-deep-muted">
+          <p style={rise(1)} className="hero-rise mt-6 max-w-lg text-lg leading-relaxed text-deep-muted">
             SupportOps answers your customers from your own documents, checks their orders and
             prepares refunds. Your team steps in only when a decision needs a person.
           </p>
-          <div className="mt-8 flex flex-wrap gap-3">
+          <div style={rise(2)} className="hero-rise mt-8 flex flex-wrap gap-3">
             <Button
               asChild
               size="lg"
-              className="h-12 bg-deep-foreground px-6 text-base font-semibold text-deep hover:bg-white"
+              className="group h-12 bg-deep-foreground px-6 text-base font-semibold text-deep hover:bg-white"
             >
               <Link to="/app/login">
                 Try the live demo
-                <ArrowRight aria-hidden="true" />
+                <ArrowRight aria-hidden="true" className="transition-transform group-hover:translate-x-[3px] motion-reduce:transition-none" />
               </Link>
             </Button>
             <Button
@@ -44,11 +49,11 @@ export function Hero() {
               <a href="#how">See how it works</a>
             </Button>
           </div>
-          <p className="mt-4 text-sm text-deep-muted">
+          <p style={rise(3)} className="hero-rise mt-4 text-sm text-deep-muted">
             Portfolio demo with a fictional store. Refunds are mock.
           </p>
         </div>
-        <div className="lg:w-[90%] lg:justify-self-end">
+        <div style={rise(4)} className="hero-rise lg:w-[90%] lg:justify-self-end">
           <InboxReplay />
         </div>
       </div>

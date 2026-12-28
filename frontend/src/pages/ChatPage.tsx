@@ -319,11 +319,11 @@ function Chat({ canReviewAsAdmin }: { canReviewAsAdmin: boolean }) {
       <div ref={bottomRef} className="scroll-mb-28" />
       <form
         onSubmit={submit}
-        className="sticky bottom-0 -mx-4 mt-auto flex gap-2 border-t bg-background/95 px-4 py-3 backdrop-blur sm:-mx-6 sm:px-6"
+        className="sticky bottom-0 -mx-4 mt-auto flex gap-2 border-t border-deep/15 bg-mint px-4 py-3 sm:-mx-6 sm:px-6"
       >
         <input
           aria-label="Your question"
-          className="min-w-0 flex-1 rounded-lg border border-input bg-card px-3 py-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30 disabled:opacity-50"
+          className="min-w-0 flex-1 rounded-lg border border-deep/25 bg-white px-3 py-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30 disabled:opacity-50"
           value={draft}
           maxLength={MAX_MESSAGE_CHARS}
           disabled={streaming || awaiting}

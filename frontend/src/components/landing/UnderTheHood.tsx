@@ -2,6 +2,7 @@ import { ChevronDown } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
 import { FlowDiagram } from './FlowDiagram'
+import { Reveal } from './Reveal'
 
 // Numbers copied from README.md, "Results". The plain meaning is worded from how eval/metrics.py
 // computes each one. Update both together.
@@ -53,7 +54,7 @@ export function UnderTheHood() {
   return (
     <section id="hood" aria-labelledby="hood-title" className="scroll-mt-16 bg-muted">
       <div className="mx-auto max-w-6xl px-4 py-20 sm:px-6 md:py-24">
-        <div>
+        <Reveal>
           <h2 id="hood-title" className="font-display text-4xl leading-[1.08] font-semibold tracking-tight text-deep md:text-5xl">
             Under the hood
           </h2>
@@ -61,7 +62,7 @@ export function UnderTheHood() {
             For engineers. Every message is sorted first, the sorting picks a route, and each
             route's rules are code.
           </p>
-        </div>
+        </Reveal>
 
         <div className="mt-10 rounded-2xl border border-deep/25 bg-card p-4 shadow-md shadow-deep/5 sm:p-6">
           <FlowDiagram />
