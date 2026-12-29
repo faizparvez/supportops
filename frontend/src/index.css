@@ -168,6 +168,9 @@
     }
   html {
     @apply font-sans;
+    /* Always reserve the scrollbar's width, so the header does not shift sideways
+       when navigating between a short page and a page that scrolls. */
+    scrollbar-gutter: stable;
     }
 }
 /* Hero entrance: fade in and rise 12px, once on load, staggered by --i (80ms each). */
