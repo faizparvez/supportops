@@ -76,6 +76,8 @@ function ApprovalRow({ approval }: { approval: Approval }) {
       decide(approval.id, vars.decision, vars.reason),
     // A refetch shows the row gone (completed) or in its needs_retry state.
     onSettled: () => queryClient.invalidateQueries({ queryKey: ['approvals'] }),
+    // A completed decision wrote tool calls (the mock refund): show them without a reload.
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['activity'] }),
   })
 
   const trimmed = reason.trim()

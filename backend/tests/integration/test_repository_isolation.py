@@ -463,6 +463,16 @@ async def probe_list_tool_calls(
     return {row.id for row in rows}
 
 
+async def probe_list_recent_tool_calls(
+    session: AsyncSession, world: TwoTenants, tenant_id: UUID
+) -> set[UUID]:
+    # Both forms: the whole tenant, and narrowed to tenant B's own customer.
+    module = repository("tool_calls")
+    rows = await module.list_recent(session, tenant_id)
+    rows += await module.list_recent(session, tenant_id, customer_id=world.b1.id)
+    return {row.id for row in rows}
+
+
 async def probe_insert_refund_if_no_open(
     session: AsyncSession, world: TwoTenants, tenant_id: UUID
 ) -> set[UUID]:
@@ -652,6 +662,7 @@ PROBES: dict[str, Probe] = {
     "tickets.create_or_get_ticket": probe_create_or_get_ticket,
     "tool_calls.record_tool_call": probe_record_tool_call,
     "tool_calls.list_for_conversation": probe_list_tool_calls,
+    "tool_calls.list_recent": probe_list_recent_tool_calls,
     "refunds.insert_if_no_open": probe_insert_refund_if_no_open,
     "refunds.open_refunds_for_order": probe_open_refunds_for_order,
     "refunds.find_unfinished_for_order": probe_find_unfinished_for_order,

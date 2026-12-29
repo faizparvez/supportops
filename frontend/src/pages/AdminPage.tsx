@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router'
 
 import { backToCustomer } from '@/api/auth'
+import { ActivityLog } from '@/components/admin/ActivityLog'
 import { ApprovalsQueue } from '@/components/admin/ApprovalsQueue'
 import { DocumentList } from '@/components/DocumentList'
 import { SignedInPage } from '@/components/SignedInPage'
@@ -34,7 +35,7 @@ function BackToChat() {
   )
 }
 
-/** Who is signed in, the refund approvals queue and the tenant's documents. */
+/** Who is signed in, the refund approvals queue, the agent's activity and the documents. */
 export default function AdminPage() {
   return (
     <SignedInPage role="admin" title="Admin">
@@ -46,6 +47,12 @@ export default function AdminPage() {
               Refund approvals
             </h2>
             <ApprovalsQueue />
+          </section>
+          <section className="flex flex-col gap-3" aria-labelledby="activity-heading">
+            <h2 id="activity-heading" className="text-base font-semibold">
+              Agent activity
+            </h2>
+            <ActivityLog />
           </section>
           <section className="flex flex-col gap-3" aria-labelledby="documents-heading">
             <h2 id="documents-heading" className="text-base font-semibold">

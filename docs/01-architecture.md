@@ -423,8 +423,8 @@ All reads come from our own tables under RLS, never from Langfuse:
 | Panel | Source |
 |---|---|
 | Conversations (list + transcript) | `conversations`, `messages` (transcript view goes through the ownership guard) |
-| Tool-call log | `tool_calls` |
-| Pending approvals | `approvals` + `refunds` + `policy_result` |
+| Tool-call log ("Agent activity") | `tool_calls`, through `GET /admin/activity`: the latest 50 calls, newest first, with the same admin scope as the approvals queue (tenant, one demo customer, or none). A row shows only the order number from `args`, never the rest |
+| Pending approvals | `approvals` + `refunds` + `policy_result`, through `GET /admin/approvals` |
 | Cost and response time | `llm_calls` (tokens × configured price, p50/p95 latency), `messages.latency_ms` |
 | Quality scores | latest `eval_runs`, citation-check pass rate and "I don't know" rate from `answer_checks` |
 

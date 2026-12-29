@@ -6,7 +6,9 @@ from uuid import UUID, uuid4
 from sqlalchemy import insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from supportops.db.models import ToolCall
+from supportops.db.models import Conversation, ToolCall
+
+ACTIVITY_LIMIT = 50
 
 
 async def record_tool_call(
@@ -47,4 +49,31 @@ async def list_for_conversation(
         .where(ToolCall.tenant_id == tenant_id, ToolCall.conversation_id == conversation_id)
         .order_by(ToolCall.created_at, ToolCall.id)
     )
+    return list((await session.execute(query)).scalars())
+
+
+async def list_recent(
+    session: AsyncSession,
+    tenant_id: UUID,
+    *,
+    customer_id: UUID | None = None,
+    limit: int = ACTIVITY_LIMIT,
+) -> list[ToolCall]:
+    """The admin activity log: the tenant's latest tool calls, newest first.
+
+    `customer_id` narrows it to one customer's conversations, for the demo admin's scope. The
+    join carries the tenant on both sides, like the composite foreign key it follows.
+    """
+    query = (
+        select(ToolCall)
+        .where(ToolCall.tenant_id == tenant_id)
+        .order_by(ToolCall.created_at.desc(), ToolCall.id.desc())
+        .limit(limit)
+    )
+    if customer_id is not None:
+        query = query.join(
+            Conversation,
+            (Conversation.tenant_id == ToolCall.tenant_id)
+            & (Conversation.id == ToolCall.conversation_id),
+        ).where(Conversation.customer_id == customer_id)
     return list((await session.execute(query)).scalars())

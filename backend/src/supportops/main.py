@@ -11,7 +11,7 @@ from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from supportops.api import approvals, auth, chat, demo, documents, health, orders, spike
+from supportops.api import activity, approvals, auth, chat, demo, documents, health, orders, spike
 from supportops.api.spa import mount_spa, spa_is_built
 from supportops.auth.dependencies import require_csrf
 from supportops.chat.lock import build_lock_engine
@@ -136,6 +136,7 @@ def create_app(
     app.include_router(orders.router)
     app.include_router(chat.router)
     app.include_router(approvals.router)
+    app.include_router(activity.router)
     # FastAPI stops reading a larger body and answers 413, before any multipart parsing (R9).
     app.include_router(
         documents.router,

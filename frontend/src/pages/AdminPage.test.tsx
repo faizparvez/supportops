@@ -51,6 +51,7 @@ describe('AdminPage', () => {
   it('opens after "Try as admin" and shows role and tenant, without asking for orders', async () => {
     const calls = stubApi({
       'GET /admin/approvals': () => Response.json([]),
+      'GET /admin/activity': () => Response.json([]),
       'POST /demo/admin': () => Response.json(ADMIN),
       'GET /auth/me': () => Response.json(ADMIN),
       'GET /documents': () => Response.json([]),
@@ -69,6 +70,7 @@ describe('AdminPage', () => {
   it('sends an admin who opens the orders page here', async () => {
     const calls = stubApi({
       'GET /admin/approvals': () => Response.json([]),
+      'GET /admin/activity': () => Response.json([]),
       'GET /auth/me': () => Response.json(ADMIN),
       'GET /documents': () => Response.json([]),
     })
@@ -81,6 +83,7 @@ describe('AdminPage', () => {
   it('sends a customer who opens this page to their orders', async () => {
     stubApi({
       'GET /admin/approvals': () => Response.json([]),
+      'GET /admin/activity': () => Response.json([]),
       'GET /auth/me': () => Response.json({ ...ADMIN, role: 'customer' }),
       'GET /orders': () => Response.json([]),
     })
@@ -90,12 +93,31 @@ describe('AdminPage', () => {
   })
 })
 
+describe('AdminPage activity', () => {
+  it('shows the agent activity between the approvals and the documents', async () => {
+    stubApi({
+      'GET /auth/me': () => Response.json(ADMIN),
+      'GET /documents': () => Response.json([]),
+      'GET /admin/approvals': () => Response.json([]),
+      'GET /admin/activity': () => Response.json([]),
+    })
+    renderApp('/app/admin')
+
+    const headings = (await screen.findAllByRole('heading', { level: 2 })).map((h) => h.textContent)
+    expect(headings).toEqual(['Refund approvals', 'Agent activity', 'Documents'])
+    expect(
+      await screen.findByText('No agent activity yet. Ask something in the chat.'),
+    ).toBeInTheDocument()
+  })
+})
+
 describe('AdminPage approvals', () => {
   it('shows the approvals queue', async () => {
     stubApi({
       'GET /auth/me': () => Response.json(ADMIN),
       'GET /documents': () => Response.json([]),
       'GET /admin/approvals': () => Response.json([]),
+      'GET /admin/activity': () => Response.json([]),
     })
     renderApp('/app/admin')
 
@@ -108,6 +130,7 @@ describe('AdminPage approvals', () => {
       'GET /auth/me': () => Response.json({ ...ADMIN, can_return_to_customer: true }),
       'GET /documents': () => Response.json([]),
       'GET /admin/approvals': () => Response.json([]),
+      'GET /admin/activity': () => Response.json([]),
       'POST /demo/back-to-customer': () => Response.json({ ...ADMIN, role: 'customer' }),
       'GET /conversations': () => Response.json([]),
     })
@@ -121,6 +144,7 @@ describe('AdminPage approvals', () => {
       'GET /auth/me': () => Response.json(ADMIN),
       'GET /documents': () => Response.json([]),
       'GET /admin/approvals': () => Response.json([]),
+      'GET /admin/activity': () => Response.json([]),
     })
     renderApp('/app/admin')
 
@@ -133,6 +157,7 @@ describe('AdminPage documents', () => {
   it('shows each status and the error text', async () => {
     stubApi({
       'GET /admin/approvals': () => Response.json([]),
+      'GET /admin/activity': () => Response.json([]),
       'GET /auth/me': () => Response.json(ADMIN),
       'GET /documents': () =>
         Response.json([
@@ -160,6 +185,7 @@ describe('AdminPage documents', () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const calls = stubApi({
       'GET /admin/approvals': () => Response.json([]),
+      'GET /admin/activity': () => Response.json([]),
       'GET /auth/me': () => Response.json(ADMIN),
       'GET /documents': listAnswers(
         [doc('a.md', 'processing')],
@@ -181,6 +207,7 @@ describe('AdminPage documents', () => {
   it('hides the form and says why when the admin may not upload', async () => {
     stubApi({
       'GET /admin/approvals': () => Response.json([]),
+      'GET /admin/activity': () => Response.json([]),
       'GET /auth/me': () => Response.json(ADMIN),
       'GET /documents': () => Response.json([]),
     })
@@ -194,6 +221,7 @@ describe('AdminPage documents', () => {
   it('uploads with the CSRF token and a form body, then refreshes the list', async () => {
     const calls = stubApi({
       'GET /admin/approvals': () => Response.json([]),
+      'GET /admin/activity': () => Response.json([]),
       'GET /auth/me': () => Response.json(UPLOAD_ADMIN),
       'GET /documents': listAnswers([], [doc('faq.md', 'queued')]),
       'POST /documents': () =>
@@ -222,6 +250,7 @@ describe('AdminPage documents', () => {
   ])('shows a readable message for %i', async (status, message) => {
     stubApi({
       'GET /admin/approvals': () => Response.json([]),
+      'GET /admin/activity': () => Response.json([]),
       'GET /auth/me': () => Response.json(UPLOAD_ADMIN),
       'GET /documents': () => Response.json([]),
       'POST /documents': () => apiError(status),

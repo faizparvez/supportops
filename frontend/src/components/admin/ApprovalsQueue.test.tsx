@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { Approval } from '@/api/approvals'
-import { stubApi } from '@/test/api'
+import { apiError, stubApi } from '@/test/api'
 
 import { ApprovalsQueue } from './ApprovalsQueue'
 
@@ -103,6 +103,32 @@ describe('ApprovalsQueue', () => {
     await waitFor(() => expect(decisionBody()).toEqual({ decision, reason: 'checked it' }))
     const call = vi.mocked(fetch).mock.calls.find(([url]) => url === '/admin/approvals/a1/decision')
     expect(new Headers(call?.[1]?.headers).get('X-CSRF-Token')).toBe('token')
+  })
+
+  it('refreshes the activity log after a decision succeeds, not after one fails', async () => {
+    let fail = true
+    stubApi({
+      'GET /admin/approvals': () => Response.json([approval()]),
+      [DECIDE]: () => (fail ? apiError(503) : Response.json(RESULT)),
+    })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const invalidate = vi.spyOn(client, 'invalidateQueries')
+    render(
+      <QueryClientProvider client={client}>
+        <ApprovalsQueue />
+      </QueryClientProvider>,
+    )
+    const activityCalls = () =>
+      invalidate.mock.calls.filter(([filters]) => filters?.queryKey?.[0] === 'activity')
+
+    fireEvent.change(await screen.findByLabelText('Reason'), { target: { value: 'checked it' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['approvals'] }))
+    expect(activityCalls()).toHaveLength(0)
+
+    fail = false
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+    await waitFor(() => expect(activityCalls()).toHaveLength(1))
   })
 
   it('shows a needs_retry row with Retry, which repeats the saved decision', async () => {
