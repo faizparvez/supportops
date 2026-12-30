@@ -166,6 +166,12 @@
   body {
     @apply bg-background text-foreground;
     }
+  /* Tailwind v4's preflight sets buttons to the default arrow; restore the pointer
+     on anything clickable that is not disabled. */
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+    }
   html {
     @apply font-sans;
     /* Always reserve the scrollbar's width, so the header does not shift sideways
